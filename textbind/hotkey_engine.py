@@ -1,4 +1,4 @@
-"""Motor unificado de atajos globales de teclado y botones del mouse (Win32 nativo)."""
+"""Motor de atajos globales de teclado (Win32 nativo WH_KEYBOARD_LL + SendInput)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from typing import Callable
 import pyperclip
 
 from .config import AppConfig, MacroItem
-from .mouse_hook import MouseHookManager, is_mouse_trigger
 from .win32_input import (
     KeyboardHookManager,
     canonicalize_key_name,
@@ -19,28 +18,28 @@ from .win32_input import (
 )
 
 MODIFIER_ORDER = ("ctrl", "alt", "shift", "windows")
-MODIFIER_ALIASES = {
-    "ctrl",
+STANDALONE_MODIFIERS = {
+    "alt gr",
     "left ctrl",
     "right ctrl",
-    "alt",
     "left alt",
     "right alt",
-    "alt gr",
-    "shift",
     "left shift",
     "right shift",
-    "windows",
     "left windows",
     "right windows",
 }
+GENERIC_MODIFIERS = {"ctrl", "alt", "shift", "windows"}
 
 
 def normalize_hotkey(hotkey: str) -> str:
-    """Normaliza una combinación de teclas o botón de mouse en orden canónico."""
+    """Normaliza una combinación de teclas en orden canónico, preservando AltGr/modificadores únicos."""
     raw_parts = [canonicalize_key_name(p) for p in hotkey.split("+") if p.strip()]
     if not raw_parts:
         return ""
+
+    if len(raw_parts) == 1 and raw_parts[0] in STANDALONE_MODIFIERS:
+        return raw_parts[0]
 
     mods: set[str] = set()
     main_parts: list[str] = []
@@ -61,7 +60,7 @@ def normalize_hotkey(hotkey: str) -> str:
 
 
 class HotkeyEngine:
-    """Administra el registro de hotkeys de teclado, botones de mouse y ejecución de macros."""
+    """Administra el registro de hotkeys de teclado y ejecución de macros."""
 
     def __init__(
         self,
@@ -75,13 +74,8 @@ class HotkeyEngine:
         self._hook_lock = threading.Lock()
         self._send_lock = threading.Lock()
         self._kb_macros: dict[str, MacroItem] = {}
-        self._mouse_macros: dict[str, MacroItem] = {}
         self._kb_hook = KeyboardHookManager(
             on_key_combo=self._handle_kb_event,
-            should_suppress=self._should_suppress_trigger,
-        )
-        self._mouse_hook = MouseHookManager(
-            on_mouse_event=self._handle_mouse_event,
             should_suppress=self._should_suppress_trigger,
         )
         self._capturing = False
@@ -94,12 +88,11 @@ class HotkeyEngine:
         norm = normalize_hotkey(trigger)
         if not norm:
             return False
-        return norm in self._kb_macros or norm in self._mouse_macros
+        return norm in self._kb_macros
 
     def start(self) -> None:
         self._stopping = False
         self._kb_hook.start()
-        self._mouse_hook.start()
         self.reload(self._config)
 
     def stop(self) -> None:
@@ -107,22 +100,18 @@ class HotkeyEngine:
         self._capture_cb = None
         with self._hook_lock:
             self._kb_macros.clear()
-            self._mouse_macros.clear()
         self._kb_hook.stop()
-        self._mouse_hook.stop()
 
     def reload(self, config: AppConfig) -> list[str]:
-        """Recarga todos los atajos activos (teclado y mouse) según la configuración."""
+        """Recarga todos los atajos activos de teclado según la configuración."""
         self._config = config
         warnings: list[str] = []
 
         if not self._stopping:
             self._kb_hook.start()
-            self._mouse_hook.start()
 
         with self._hook_lock:
             self._kb_macros.clear()
-            self._mouse_macros.clear()
             if self._stopping or config.paused or self._capturing:
                 return warnings
 
@@ -133,20 +122,16 @@ class HotkeyEngine:
                 hk = normalize_hotkey(macro.hotkey)
                 if not hk or not macro.text:
                     continue
-                if hk in MODIFIER_ALIASES:
+                if hk in GENERIC_MODIFIERS:
                     warnings.append(
-                        f"El atajo '{macro.name}' solo tiene un modificador ('{hk}'); asigna una tecla o botón."
+                        f"El atajo '{macro.name}' solo tiene '{hk}'; asigna una tecla específica."
                     )
                     continue
                 if hk in seen:
                     warnings.append(f"Atajo duplicado '{hk}' en '{macro.name}'.")
                     continue
                 seen.add(hk)
-
-                if is_mouse_trigger(hk):
-                    self._mouse_macros[hk] = macro
-                else:
-                    self._kb_macros[hk] = macro
+                self._kb_macros[hk] = macro
 
         return warnings
 
@@ -163,24 +148,6 @@ class HotkeyEngine:
             return
         with self._hook_lock:
             macro = self._kb_macros.get(norm)
-        if macro is not None:
-            self._dispatch_macro(macro)
-
-    def _handle_mouse_event(self, trigger: str) -> None:
-        if self._stopping:
-            return
-        norm = normalize_hotkey(trigger)
-        if not norm:
-            return
-        if self._capturing and self._capture_cb is not None:
-            if norm == "mouse:left":
-                return
-            self._capture_cb(norm)
-            return
-        if self._config.paused or self._capturing:
-            return
-        with self._hook_lock:
-            macro = self._mouse_macros.get(norm)
         if macro is not None:
             self._dispatch_macro(macro)
 
@@ -246,7 +213,7 @@ class HotkeyEngine:
         on_error: Callable[[str], None] | None = None,
         timeout_s: float = 15.0,
     ) -> None:
-        """Captura la siguiente tecla, combinación o botón del mouse."""
+        """Captura la siguiente tecla o combinación del teclado (incluyendo AltGr)."""
         if self._capturing or self._stopping:
             return
 
@@ -254,7 +221,6 @@ class HotkeyEngine:
             self._capturing = True
             with self._hook_lock:
                 self._kb_macros.clear()
-                self._mouse_macros.clear()
 
             done = threading.Event()
             result: list[str] = []
@@ -267,14 +233,12 @@ class HotkeyEngine:
 
             try:
                 self._kb_hook.start()
-                self._mouse_hook.start()
-                # Breve pausa para evitar capturar el clic del botón "Capturar..."
                 time.sleep(0.22)
                 self._capture_cb = finish_with
 
                 if not done.wait(timeout=timeout_s):
                     if on_error and not self._stopping:
-                        on_error("Tiempo agotado sin detectar tecla o botón de mouse.")
+                        on_error("Tiempo agotado sin detectar ninguna tecla.")
                     return
 
                 if result and not self._stopping:

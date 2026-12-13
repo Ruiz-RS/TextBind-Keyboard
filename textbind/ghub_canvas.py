@@ -213,8 +213,9 @@ class InteractiveKeyboardCanvas(tk.Canvas):
             ("ñ", "Ñ", 1), ("right", "→", 1.5),
         ],
         [
-            ("shift", "SHIFT", 2.0), ("z", "Z", 1), ("x", "X", 1), ("c", "C", 1), ("v", "V", 1),
-            ("b", "B", 1), ("n", "N", 1), ("m", "M", 1), ("space", "SPACE", 3.1),
+            ("shift", "SHIFT", 1.8), ("z", "Z", 1), ("x", "X", 1), ("c", "C", 1), ("v", "V", 1),
+            ("b", "B", 1), ("n", "N", 1), ("m", "M", 1), ("space", "SPACE", 2.4),
+            ("alt gr", "ALT GR", 1.3), ("right ctrl", "R-CTRL", 1.3),
         ],
     ]
 

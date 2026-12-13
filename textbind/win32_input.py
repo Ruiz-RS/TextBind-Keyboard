@@ -56,6 +56,8 @@ VK_DECIMAL = 0x6E
 VK_DIVIDE = 0x6F
 VK_F1 = 0x70
 VK_F24 = 0x87
+VK_NUMLOCK = 0x90
+VK_SCROLL = 0x91
 VK_LSHIFT = 0xA0
 VK_RSHIFT = 0xA1
 VK_LCONTROL = 0xA2
@@ -109,6 +111,8 @@ VK_TO_NAME: dict[int, str] = {
     VK_INSERT: "insert",
     VK_DELETE: "delete",
     VK_APPS: "menu",
+    VK_NUMLOCK: "num lock",
+    VK_SCROLL: "scroll lock",
     VK_MULTIPLY: "*",
     VK_ADD: "plus",
     VK_SUBTRACT: "minus",
@@ -118,6 +122,17 @@ VK_TO_NAME: dict[int, str] = {
     VK_OEM_COMMA: ",",
     VK_OEM_MINUS: "minus",
     VK_OEM_PERIOD: ".",
+}
+
+STANDALONE_MODIFIER_NAMES: dict[int, str] = {
+    VK_RMENU: "alt gr",
+    VK_LMENU: "left alt",
+    VK_RCONTROL: "right ctrl",
+    VK_LCONTROL: "left ctrl",
+    VK_RSHIFT: "right shift",
+    VK_LSHIFT: "left shift",
+    VK_LWIN: "left windows",
+    VK_RWIN: "right windows",
 }
 
 for _i in range(24):
@@ -347,6 +362,7 @@ class KeyboardHookManager:
         self._hook_proc = None
         self._pressed_vks: set[int] = set()
         self._suppressed_vks: set[int] = set()
+        self._pending_modifier_vk: int | None = None
 
     def start(self) -> None:
         if sys.platform != "win32" or self._thread is not None:
@@ -403,8 +419,22 @@ class KeyboardHookManager:
                         if vk in self._suppressed_vks:
                             self._suppressed_vks.discard(vk)
                             return 1
+                        if vk == self._pending_modifier_vk:
+                            self._pending_modifier_vk = None
+                            mod_name = STANDALONE_MODIFIER_NAMES.get(vk)
+                            if mod_name:
+                                threading.Thread(
+                                    target=self._on_key_combo,
+                                    args=(mod_name,),
+                                    daemon=True,
+                                ).start()
                     elif msg in (WM_KEYDOWN, WM_SYSKEYDOWN):
-                        if vk not in MODIFIER_VKS:
+                        if vk in MODIFIER_VKS:
+                            # AltGr envía VK_LCONTROL seguido de VK_RMENU; priorizar VK_RMENU
+                            if vk == VK_RMENU or self._pending_modifier_vk is None:
+                                self._pending_modifier_vk = vk
+                        else:
+                            self._pending_modifier_vk = None
                             mods = _current_modifiers()
                             key_name = vk_to_key_name(vk)
                             combo = "+".join([*mods, key_name]) if mods else key_name
