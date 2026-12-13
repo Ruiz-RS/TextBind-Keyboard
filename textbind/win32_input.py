@@ -244,8 +244,11 @@ def _current_modifiers() -> list[str]:
 def _send_inputs(inputs: list[_INPUT]) -> None:
     if sys.platform != "win32" or not inputs:
         return
+    user32 = ctypes.windll.user32
+    user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int]
+    user32.SendInput.restype = wintypes.UINT
     arr = (_INPUT * len(inputs))(*inputs)
-    ctypes.windll.user32.SendInput(len(inputs), arr, ctypes.sizeof(_INPUT))
+    user32.SendInput(len(inputs), arr, ctypes.sizeof(_INPUT))
 
 
 def _vk_input(vk: int, key_up: bool = False, extended: bool = False) -> _INPUT:
@@ -330,14 +333,20 @@ def send_unicode_text(text: str, interval_s: float = 0.008) -> None:
 class KeyboardHookManager:
     """Administra un hook WH_KEYBOARD_LL nativo en un hilo dedicado."""
 
-    def __init__(self, on_key_combo: Callable[[str], None]) -> None:
+    def __init__(
+        self,
+        on_key_combo: Callable[[str], None],
+        should_suppress: Callable[[str], bool] | None = None,
+    ) -> None:
         self._on_key_combo = on_key_combo
+        self._should_suppress = should_suppress
         self._thread: threading.Thread | None = None
         self._thread_id: int | None = None
         self._hook_id: int | None = None
         self._ready = threading.Event()
         self._hook_proc = None
         self._pressed_vks: set[int] = set()
+        self._suppressed_vks: set[int] = set()
 
     def start(self) -> None:
         if sys.platform != "win32" or self._thread is not None:
@@ -370,6 +379,11 @@ class KeyboardHookManager:
             wintypes.LPARAM,
         )
 
+        user32.SetWindowsHookExW.argtypes = [ctypes.c_int, hook_cb_type, wintypes.HINSTANCE, wintypes.DWORD]
+        user32.SetWindowsHookExW.restype = wintypes.HHOOK
+        user32.UnhookWindowsHookEx.argtypes = [wintypes.HHOOK]
+        user32.UnhookWindowsHookEx.restype = wintypes.BOOL
+
         user32.CallNextHookEx.argtypes = [
             wintypes.HHOOK,
             ctypes.c_int,
@@ -386,17 +400,25 @@ class KeyboardHookManager:
                     msg = int(w_param)
                     if msg in (WM_KEYUP, WM_SYSKEYUP):
                         self._pressed_vks.discard(vk)
+                        if vk in self._suppressed_vks:
+                            self._suppressed_vks.discard(vk)
+                            return 1
                     elif msg in (WM_KEYDOWN, WM_SYSKEYDOWN):
-                        if vk not in MODIFIER_VKS and vk not in self._pressed_vks:
-                            self._pressed_vks.add(vk)
+                        if vk not in MODIFIER_VKS:
                             mods = _current_modifiers()
                             key_name = vk_to_key_name(vk)
                             combo = "+".join([*mods, key_name]) if mods else key_name
-                            threading.Thread(
-                                target=self._on_key_combo,
-                                args=(combo,),
-                                daemon=True,
-                            ).start()
+                            suppress = bool(self._should_suppress and self._should_suppress(combo))
+                            if vk not in self._pressed_vks:
+                                self._pressed_vks.add(vk)
+                                threading.Thread(
+                                    target=self._on_key_combo,
+                                    args=(combo,),
+                                    daemon=True,
+                                ).start()
+                            if suppress:
+                                self._suppressed_vks.add(vk)
+                                return 1
             return user32.CallNextHookEx(self._hook_id, n_code, w_param, l_param)
 
         self._hook_proc = hook_cb_type(low_level_kb_proc)

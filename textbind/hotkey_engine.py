@@ -76,11 +76,25 @@ class HotkeyEngine:
         self._send_lock = threading.Lock()
         self._kb_macros: dict[str, MacroItem] = {}
         self._mouse_macros: dict[str, MacroItem] = {}
-        self._kb_hook = KeyboardHookManager(on_key_combo=self._handle_kb_event)
-        self._mouse_hook = MouseHookManager(on_mouse_event=self._handle_mouse_event)
+        self._kb_hook = KeyboardHookManager(
+            on_key_combo=self._handle_kb_event,
+            should_suppress=self._should_suppress_trigger,
+        )
+        self._mouse_hook = MouseHookManager(
+            on_mouse_event=self._handle_mouse_event,
+            should_suppress=self._should_suppress_trigger,
+        )
         self._capturing = False
         self._capture_cb: Callable[[str], None] | None = None
         self._stopping = False
+
+    def _should_suppress_trigger(self, trigger: str) -> bool:
+        if self._stopping or self._capturing or self._config.paused:
+            return False
+        norm = normalize_hotkey(trigger)
+        if not norm:
+            return False
+        return norm in self._kb_macros or norm in self._mouse_macros
 
     def start(self) -> None:
         self._stopping = False

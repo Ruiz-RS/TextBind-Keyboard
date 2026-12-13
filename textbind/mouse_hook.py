@@ -103,8 +103,13 @@ def _decode_mouse_event(wparam: int, mouse_data: int) -> str | None:
 class MouseHookManager:
     """Administra un hook WH_MOUSE_LL en un hilo dedicado."""
 
-    def __init__(self, on_mouse_event: Callable[[str], None]) -> None:
+    def __init__(
+        self,
+        on_mouse_event: Callable[[str], None],
+        should_suppress: Callable[[str], bool] | None = None,
+    ) -> None:
         self._on_mouse_event = on_mouse_event
+        self._should_suppress = should_suppress
         self._thread: threading.Thread | None = None
         self._thread_id: int | None = None
         self._hook_id: int | None = None
@@ -141,6 +146,11 @@ class MouseHookManager:
             wintypes.LPARAM,
         )
 
+        user32.SetWindowsHookExW.argtypes = [ctypes.c_int, hook_cb_type, wintypes.HINSTANCE, wintypes.DWORD]
+        user32.SetWindowsHookExW.restype = wintypes.HHOOK
+        user32.UnhookWindowsHookEx.argtypes = [wintypes.HHOOK]
+        user32.UnhookWindowsHookEx.restype = wintypes.BOOL
+
         user32.CallNextHookEx.argtypes = [
             wintypes.HHOOK,
             ctypes.c_int,
@@ -157,11 +167,18 @@ class MouseHookManager:
                     if btn is not None:
                         mods = _current_modifiers()
                         trigger = "+".join([*mods, btn]) if mods else btn
+                        suppress = bool(
+                            trigger != "mouse:left"
+                            and self._should_suppress
+                            and self._should_suppress(trigger)
+                        )
                         threading.Thread(
                             target=self._on_mouse_event,
                             args=(trigger,),
                             daemon=True,
                         ).start()
+                        if suppress:
+                            return 1
             return user32.CallNextHookEx(self._hook_id, n_code, w_param, l_param)
 
         self._hook_proc = hook_cb_type(low_level_mouse_proc)
