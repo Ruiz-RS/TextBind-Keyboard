@@ -12,7 +12,9 @@ from PIL import ImageTk
 from . import APP_NAME, __version__
 from .autostart import is_autostart_enabled, set_autostart
 from .config import AppConfig, MacroItem, save_config
+from .devices import format_device_summary, list_input_devices
 from .hotkey_engine import HotkeyEngine, normalize_hotkey
+from .mouse_hook import format_trigger_label
 from .tray import TrayController, create_brand_icon_image
 
 # Paleta espacial futurista (alineada con el sistema de diseño)
@@ -173,6 +175,12 @@ class TextBindApp:
         header_actions = tk.Frame(header, bg=BG_MAIN)
         header_actions.pack(side="right")
 
+        self._make_button(
+            header_actions,
+            "Dispositivos HID",
+            self._open_devices_dialog,
+        ).pack(side="left", padx=(0, 8))
+
         self.pause_btn = self._make_button(
             header_actions,
             "Pausar todo",
@@ -294,7 +302,9 @@ class TextBindApp:
         )
         self.name_entry.pack(fill="x", ipady=5, pady=(3, 10))
 
-        ttk.Label(right_card, text="Tecla o combinación (ej: f8, ctrl+alt+1, num 1):").pack(anchor="w")
+        ttk.Label(right_card, text="Tecla, combinación o botón del mouse (ej: f8, mouse:x1, mouse:x2):").pack(
+            anchor="w"
+        )
         hk_row = tk.Frame(right_card, bg=BG_CARD)
         hk_row.pack(fill="x", pady=(3, 10))
 
@@ -314,7 +324,7 @@ class TextBindApp:
 
         self.capture_btn = self._make_button(
             hk_row,
-            "Capturar tecla...",
+            "Capturar tecla / mouse...",
             self._start_key_capture,
             bg=ACCENT_BLUE,
             hover_bg=ACCENT_BLUE_HOVER,
@@ -436,6 +446,19 @@ class TextBindApp:
         delay_spin.bind("<Return>", lambda _e: self._on_general_setting_changed())
 
         # Barra de estado inferior
+        # Barra de dispositivos detectados + estado inferior
+        self.devices_bar = tk.Label(
+            self.root,
+            text=format_device_summary(list_input_devices()),
+            bg="#080519",
+            fg=ACCENT_BLUE,
+            anchor="w",
+            padx=18,
+            pady=4,
+            font=("Segoe UI", 8, "bold"),
+        )
+        self.devices_bar.pack(fill="x")
+
         self.status_bar = tk.Label(
             self.root,
             text=f"Listo. Al cerrar esta ventana, {APP_NAME} seguirá activo en la bandeja del sistema.",
@@ -483,7 +506,7 @@ class TextBindApp:
                 "",
                 "end",
                 iid=macro.id,
-                values=(estado, macro.hotkey or "—", macro.name, preview),
+                values=(estado, format_trigger_label(macro.hotkey), macro.name, preview),
             )
 
     def _select_macro_by_id(self, macro_id: str) -> None:
@@ -535,8 +558,8 @@ class TextBindApp:
         self._set_status("Configura la tecla y el texto, luego presiona 'Guardar atajo'.")
 
     def _start_key_capture(self) -> None:
-        self.capture_btn.configure(text="Presiona una tecla...", state="disabled")
-        self._set_status("Esperando tecla o combinación... (Ej: F8, Ctrl+Alt+1)")
+        self.capture_btn.configure(text="Presiona tecla o mouse...", state="disabled")
+        self._set_status("Esperando tecla o botón del mouse... (Ej: F8, Ctrl+Alt+1, Mouse Lateral X1/X2)")
 
         def on_captured(hk: str) -> None:
             self.root.after(0, lambda: self._finish_key_capture(hk))
@@ -547,12 +570,59 @@ class TextBindApp:
         self.engine.capture_hotkey_async(on_captured=on_captured, on_error=on_err)
 
     def _finish_key_capture(self, hk: str, error: str | None = None) -> None:
-        self.capture_btn.configure(text="Capturar tecla...", state="normal")
+        self.capture_btn.configure(text="Capturar tecla / mouse...", state="normal")
         if error:
-            self._set_status(f"Error al capturar tecla: {error}", is_error=True)
+            self._set_status(f"Error al capturar: {error}", is_error=True)
             return
         self.hotkey_var.set(hk)
-        self._set_status(f"Tecla capturada: {hk}. No olvides guardar el atajo.")
+        self._set_status(f"Disparador capturado: {format_trigger_label(hk)} ({hk}). No olvides guardar.")
+
+    def _open_devices_dialog(self) -> None:
+        win = tk.Toplevel(self.root)
+        win.title(f"{APP_NAME} — Dispositivos HID Detectados")
+        win.geometry("680x360")
+        win.configure(bg=BG_MAIN)
+        win.transient(self.root)
+        win.grab_set()
+
+        tk.Label(
+            win,
+            text="Teclados y Ratones detectados (Windows Raw Input / HID)",
+            bg=BG_MAIN,
+            fg=FG_TEXT,
+            font=("Segoe UI", 12, "bold"),
+        ).pack(anchor="w", padx=16, pady=(14, 8))
+
+        cols = ("tipo", "nombre", "vidpid", "capacidad")
+        tree = ttk.Treeview(win, columns=cols, show="headings")
+        tree.heading("tipo", text="Tipo")
+        tree.heading("nombre", text="Dispositivo / Marca")
+        tree.heading("vidpid", text="VID:PID")
+        tree.heading("capacidad", text="Teclas / Botones")
+        tree.column("tipo", width=90, anchor="center", stretch=False)
+        tree.column("nombre", width=330, anchor="w")
+        tree.column("vidpid", width=95, anchor="center", stretch=False)
+        tree.column("capacidad", width=120, anchor="center", stretch=False)
+        tree.pack(fill="both", expand=True, padx=16, pady=(0, 10))
+
+        def populate() -> None:
+            for item in tree.get_children():
+                tree.delete(item)
+            devs = list_input_devices()
+            self.devices_bar.configure(text=format_device_summary(devs))
+            for d in devs:
+                tipo = "Teclado" if d.device_type == "keyboard" else "Mouse"
+                cap = f"{d.count} teclas" if d.device_type == "keyboard" else f"{d.count} botones"
+                tree.insert("", "end", values=(tipo, d.name, d.vid_pid, cap))
+
+        populate()
+
+        btn_row = tk.Frame(win, bg=BG_MAIN, padx=16, pady=10)
+        btn_row.pack(fill="x")
+        self._make_button(btn_row, "Actualizar lista", populate, bg=ACCENT_BLUE, hover_bg=ACCENT_BLUE_HOVER).pack(
+            side="left"
+        )
+        self._make_button(btn_row, "Cerrar", win.destroy).pack(side="right")
 
     def _save_current_macro(self) -> None:
         name = self.name_var.get().strip() or "Atajo sin nombre"
