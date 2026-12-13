@@ -26,6 +26,7 @@ from textbind.mouse_hook import (
     is_mouse_trigger,
 )
 from textbind.tray import create_brand_icon_image, save_brand_ico
+from textbind.updater import is_newer_version, parse_release_payload, parse_version
 
 
 class TestConfig(unittest.TestCase):
@@ -182,6 +183,31 @@ class TestAutostartAndTray(unittest.TestCase):
             ico = save_brand_ico(Path(tmp) / "test.ico")
             self.assertTrue(ico.exists())
             self.assertGreater(ico.stat().st_size, 0)
+
+
+class TestUpdater(unittest.TestCase):
+    def test_version_comparison_and_payload_parsing(self) -> None:
+        self.assertEqual(parse_version("v2.4.0"), (2, 4, 0))
+        self.assertTrue(is_newer_version("v2.4.0", "2.3.0"))
+        self.assertFalse(is_newer_version("v2.4.0", "2.4.0"))
+
+        payload = {
+            "tag_name": "v2.5.0",
+            "html_url": "https://github.com/Ruiz-RS/TextBind-Keyboard/releases/tag/v2.5.0",
+            "body": "Mejoras",
+            "assets": [
+                {
+                    "name": "TextBindKeyboard.exe",
+                    "browser_download_url": "https://github.com/Ruiz-RS/TextBind-Keyboard/releases/download/v2.5.0/TextBindKeyboard.exe",
+                }
+            ],
+        }
+        rel = parse_release_payload(payload, current_version="2.4.0")
+        self.assertIsNotNone(rel)
+        assert rel is not None
+        self.assertEqual(rel.tag, "v2.5.0")
+        self.assertEqual(rel.asset_name, "TextBindKeyboard.exe")
+        self.assertIsNone(parse_release_payload(payload, current_version="2.5.0"))
 
 
 if __name__ == "__main__":

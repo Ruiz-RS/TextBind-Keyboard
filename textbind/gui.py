@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
 import uuid
@@ -33,6 +34,7 @@ from .ghub_canvas import (
 from .hotkey_engine import HotkeyEngine, normalize_hotkey
 from .mouse_hook import format_trigger_label
 from .tray import TrayController, create_brand_icon_image
+from .updater import ReleaseInfo, check_latest_release, download_and_launch_updater
 
 
 class TextBindApp:
@@ -83,6 +85,7 @@ class TextBindApp:
             self._set_status(" | ".join(warnings), is_error=True)
 
         self.tray.start()
+        self.root.after(1500, lambda: self._check_for_updates(silent=True))
 
         if start_minimized:
             self.root.withdraw()
@@ -192,6 +195,13 @@ class TextBindApp:
 
         header_actions = tk.Frame(header, bg=BG_MAIN)
         header_actions.pack(side="right")
+
+        self.update_btn = self._make_button(
+            header_actions,
+            "Buscar actualización",
+            lambda: self._check_for_updates(silent=False),
+        )
+        self.update_btn.pack(side="left", padx=(0, 8))
 
         self._make_button(
             header_actions,
@@ -833,6 +843,86 @@ class TextBindApp:
 
     def _on_engine_error_threadsafe(self, error: str) -> None:
         self.root.after(0, lambda: self._set_status(error, is_error=True))
+
+    def _check_for_updates(self, silent: bool = False) -> None:
+        if not silent:
+            self.update_btn.configure(text="Buscando...", state="disabled")
+            self._set_status("Buscando actualizaciones en GitHub...")
+
+        def worker() -> None:
+            try:
+                release = check_latest_release(current_version=__version__)
+                self.root.after(0, lambda: self._on_update_checked(release, silent=silent))
+            except Exception as exc:
+                self.root.after(0, lambda: self._on_update_error(str(exc), silent=silent))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_update_error(self, error: str, silent: bool) -> None:
+        if hasattr(self, "update_btn") and self.update_btn.winfo_exists():
+            self.update_btn.configure(text="Buscar actualización", state="normal")
+        if not silent:
+            self._set_status(f"No se pudo verificar actualizaciones: {error}", is_error=True)
+
+    def _on_update_checked(self, release: ReleaseInfo | None, silent: bool) -> None:
+        if hasattr(self, "update_btn") and self.update_btn.winfo_exists():
+            self.update_btn.configure(text="Buscar actualización", state="normal")
+
+        if release is None:
+            if not silent:
+                self._set_status(f"Ya tienes la última versión instalada (v{__version__}).")
+                messagebox.showinfo(
+                    "Actualizaciones",
+                    f"{APP_NAME} ya está actualizado a la última versión (v{__version__}).",
+                    parent=self.root,
+                )
+            return
+
+        if hasattr(self, "update_btn") and self.update_btn.winfo_exists():
+            self.update_btn.configure(
+                text=f"Actualizar a {release.tag}",
+                bg=ACCENT_PURPLE,
+                hover_bg=ACCENT_PURPLE_HOVER,
+                command=lambda r=release: self._prompt_and_install_update(r),
+            )
+        self._set_status(f"Nueva versión disponible en GitHub: {release.tag}.")
+        if not silent or self.root.state() != "withdrawn":
+            self._prompt_and_install_update(release)
+
+    def _prompt_and_install_update(self, release: ReleaseInfo) -> None:
+        notes_preview = f"\n\nNovedades:\n{release.notes[:280]}" if release.notes else ""
+        if not messagebox.askyesno(
+            "Actualización disponible",
+            f"Hay una nueva versión disponible en GitHub: {release.tag} (actual: v{__version__})."
+            f"{notes_preview}\n\n¿Deseas descargarla e instalarla automáticamente ahora?",
+            parent=self.root,
+        ):
+            return
+
+        self.update_btn.configure(text="Descargando...", state="disabled")
+        self._set_status(f"Descargando {release.tag} desde GitHub...")
+
+        def worker() -> None:
+            try:
+                ok, msg = download_and_launch_updater(
+                    release,
+                    on_progress=lambda m: self.root.after(0, lambda txt=m: self._set_status(txt)),
+                )
+            except Exception as exc:
+                ok, msg = False, f"Error al actualizar: {exc}"
+            self.root.after(0, lambda: self._finish_update_install(ok, msg))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_update_install(self, ok: bool, msg: str) -> None:
+        if not ok:
+            if hasattr(self, "update_btn") and self.update_btn.winfo_exists():
+                self.update_btn.configure(text="Buscar actualización", state="normal")
+            self._set_status(msg, is_error=True)
+            messagebox.showwarning("Actualización", msg, parent=self.root)
+            return
+        self._set_status(msg)
+        self.exit_app()
 
     def show_window(self) -> None:
         self.root.deiconify()
