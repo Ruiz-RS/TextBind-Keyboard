@@ -47,6 +47,8 @@ class TextBindApp:
         self._devices: list[InputDeviceInfo] = []
         self._active_device: InputDeviceInfo | None = None
         self._interactive_canvas: InteractiveKeyboardCanvas | None = None
+        self._update_check_in_progress = False
+        self._prompted_update_tag: str | None = None
 
         self.root = tk.Tk()
         self.root.title(f"{APP_NAME} v{__version__}")
@@ -85,10 +87,11 @@ class TextBindApp:
             self._set_status(" | ".join(warnings), is_error=True)
 
         self.tray.start()
-        self.root.after(1500, lambda: self._check_for_updates(silent=True))
 
         if start_minimized:
             self.root.withdraw()
+        else:
+            self.root.after(800, lambda: self._check_for_updates(silent=True))
 
     def _init_vars(self) -> None:
         self.name_var = tk.StringVar()
@@ -855,6 +858,9 @@ class TextBindApp:
         self.root.after(0, lambda: self._set_status(error, is_error=True))
 
     def _check_for_updates(self, silent: bool = False) -> None:
+        if self._update_check_in_progress:
+            return
+        self._update_check_in_progress = True
         if not silent:
             self.update_btn.configure(text="Buscando...", state="disabled")
             self._set_status("Buscando actualizaciones en GitHub...")
@@ -862,19 +868,27 @@ class TextBindApp:
         def worker() -> None:
             try:
                 release = check_latest_release(current_version=__version__)
-                self.root.after(0, lambda: self._on_update_checked(release, silent=silent))
+                self.root.after(0, lambda rel=release: self._on_update_checked(rel, silent=silent))
             except Exception as exc:
-                self.root.after(0, lambda: self._on_update_error(str(exc), silent=silent))
+                err_msg = str(exc)
+                self.root.after(0, lambda msg=err_msg: self._on_update_error(msg, silent=silent))
 
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_update_error(self, error: str, silent: bool) -> None:
+        self._update_check_in_progress = False
         if hasattr(self, "update_btn") and self.update_btn.winfo_exists():
             self.update_btn.configure(text="Buscar actualización", state="normal")
         if not silent:
             self._set_status(f"No se pudo verificar actualizaciones: {error}", is_error=True)
+            messagebox.showerror(
+                "Error al buscar actualización",
+                f"No se pudo conectar con GitHub:\n{error}",
+                parent=self.root,
+            )
 
     def _on_update_checked(self, release: ReleaseInfo | None, silent: bool) -> None:
+        self._update_check_in_progress = False
         if hasattr(self, "update_btn") and self.update_btn.winfo_exists():
             self.update_btn.configure(text="Buscar actualización", state="normal")
 
@@ -896,7 +910,8 @@ class TextBindApp:
                 command=lambda r=release: self._prompt_and_install_update(r),
             )
         self._set_status(f"Nueva versión disponible en GitHub: {release.tag}.")
-        if not silent or self.root.state() != "withdrawn":
+        if not silent or (self.root.state() != "withdrawn" and self._prompted_update_tag != release.tag):
+            self._prompted_update_tag = release.tag
             self._prompt_and_install_update(release)
 
     def _prompt_and_install_update(self, release: ReleaseInfo) -> None:
@@ -939,6 +954,7 @@ class TextBindApp:
         self.root.state("normal")
         self.root.lift()
         self.root.focus_force()
+        self.root.after(400, lambda: self._check_for_updates(silent=True))
 
     def hide_to_tray(self) -> None:
         self.root.withdraw()
