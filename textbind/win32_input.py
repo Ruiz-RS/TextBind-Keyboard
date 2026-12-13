@@ -75,6 +75,7 @@ VK_OEM_4 = 0xDB
 VK_OEM_5 = 0xDC
 VK_OEM_6 = 0xDD
 VK_OEM_7 = 0xDE
+VK_OEM_102 = 0xE2
 VK_V = 0x56
 
 MODIFIER_VKS: set[int] = {
@@ -122,6 +123,8 @@ VK_TO_NAME: dict[int, str] = {
     VK_OEM_COMMA: ",",
     VK_OEM_MINUS: "minus",
     VK_OEM_PERIOD: ".",
+    VK_OEM_3: "ñ",
+    VK_OEM_102: "<",
 }
 
 STANDALONE_MODIFIER_NAMES: dict[int, str] = {

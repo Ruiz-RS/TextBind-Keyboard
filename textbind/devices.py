@@ -31,7 +31,7 @@ KNOWN_DEVICE_PROFILES: dict[tuple[str, str], tuple[str, str, str, str]] = {
     ("093A", "2521"): ("mouse", "E-YOOSO Optical Mouse (PixArt)", "E-YOOSO", "USB"),
     ("258A", "1007"): ("mouse", "Mouse Gaming (SinoWealth)", "SinoWealth", "USB"),
     # Teclados SinoWealth / BY Tech / E-YOOSO / Terport
-    ("258A", "0049"): ("keyboard", "Teclado Mecánico Gaming (BY Tech / SinoWealth)", "BY Tech / SinoWealth", "USB"),
+    ("258A", "0049"): ("keyboard", "Terport Z11 60% ISO Español (BY Tech)", "Terport / BY Tech", "USB"),
     ("258A", "002A"): ("keyboard", "Teclado Mecánico Gaming (SinoWealth)", "SinoWealth", "USB"),
     ("258A", "003C"): ("keyboard", "Teclado Mecánico Gaming (SinoWealth)", "SinoWealth", "USB"),
     ("258A", "0090"): ("keyboard", "Teclado Mecánico Gaming (SinoWealth)", "SinoWealth", "USB"),

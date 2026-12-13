@@ -769,6 +769,16 @@ class TextBindApp:
             saved_id = new_item.id
 
         save_config(self.config)
+        if self.config.paused and self.enabled_var.get():
+            if messagebox.askyesno(
+                "Atajos en pausa",
+                "Todos los atajos están actualmente PAUSADOS.\n\n¿Deseas reanudarlos ahora para que este atajo funcione?",
+                parent=self.root,
+            ):
+                self.config.paused = False
+                save_config(self.config)
+                self._update_pause_ui()
+
         warnings = self.engine.reload(self.config)
         self._refresh_macro_list()
         self._select_macro_by_id(saved_id)

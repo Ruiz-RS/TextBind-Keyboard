@@ -16,7 +16,7 @@ from textbind.devices import (
     format_device_summary,
 )
 from textbind.hotkey_engine import HotkeyEngine, normalize_hotkey
-from textbind.win32_input import VK_ADD, VK_F1, canonicalize_key_name, vk_to_key_name
+from textbind.win32_input import VK_ADD, VK_F1, VK_OEM_102, canonicalize_key_name, vk_to_key_name
 from textbind.mouse_hook import (
     WM_MBUTTONDOWN,
     WM_MOUSEWHEEL,
@@ -125,6 +125,7 @@ class TestHotkeyEngine(unittest.TestCase):
         self.assertEqual(canonicalize_key_name("ctrl derecha"), "right ctrl")
         self.assertEqual(vk_to_key_name(VK_F1 + 7), "f8")
         self.assertEqual(vk_to_key_name(VK_ADD), "plus")
+        self.assertEqual(vk_to_key_name(VK_OEM_102), "<")
 
     def test_reload_registers_keyboard_macros(self) -> None:
         cfg = AppConfig(
