@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+# Build & PyInstaller
+build/
+dist/
+*.spec
+
+# Local config
+config.json
+*.json.tmp
+
+# Next.js / Website
+website/node_modules/
+website/.next/
+website/out/
+
+# OS
+.DS_Store
+Thumbs.db
