@@ -119,12 +119,26 @@ VK_TO_NAME: dict[int, str] = {
     VK_SUBTRACT: "minus",
     VK_DECIMAL: ".",
     VK_DIVIDE: "/",
+}
+
+OEM_FALLBACK_NAMES: dict[int, str] = {
     VK_OEM_PLUS: "plus",
     VK_OEM_COMMA: ",",
     VK_OEM_MINUS: "minus",
     VK_OEM_PERIOD: ".",
     VK_OEM_3: "ñ",
     VK_OEM_102: "<",
+}
+
+LANGID_LABELS: dict[int, str] = {
+    0x080A: "Español (LatAm)",
+    0x0C0A: "Español (España)",
+    0x040A: "Español (Tradicional)",
+    0x0409: "English (US)",
+    0x0809: "English (UK)",
+    0x0416: "Português (BR)",
+    0x040C: "Français",
+    0x0407: "Deutsch",
 }
 
 STANDALONE_MODIFIER_NAMES: dict[int, str] = {
@@ -231,15 +245,54 @@ def canonicalize_key_name(name: str) -> str:
     return NAME_TO_ALIAS.get(cleaned, cleaned)
 
 
-def vk_to_key_name(vk_code: int) -> str:
-    """Convierte un Virtual-Key de Windows en un nombre canónico independiente del idioma."""
+def get_foreground_hkl() -> int:
+    """Obtiene el Keyboard Layout Handle (HKL) de la ventana activa en primer plano."""
+    if sys.platform != "win32":
+        return 0
+    user32 = ctypes.windll.user32
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.GetKeyboardLayout.argtypes = [wintypes.DWORD]
+    user32.GetKeyboardLayout.restype = wintypes.HKL
+
+    hwnd = user32.GetForegroundWindow()
+    tid = user32.GetWindowThreadProcessId(hwnd, None) if hwnd else 0
+    hkl = user32.GetKeyboardLayout(tid)
+    if not hkl:
+        hkl = user32.GetKeyboardLayout(0)
+    return int(hkl or 0)
+
+
+def get_active_keyboard_layout() -> tuple[int, str]:
+    """Devuelve (LANGID, nombre legible) del idioma/distribución de teclado activo."""
+    hkl = get_foreground_hkl()
+    lang_id = hkl & 0xFFFF
+    if lang_id == 0:
+        return 0, "Estándar"
+    label = LANGID_LABELS.get(lang_id, f"Idioma 0x{lang_id:04X}")
+    return lang_id, label
+
+
+def vk_to_key_name(vk_code: int, hkl: int | None = None) -> str:
+    """Convierte un Virtual-Key de Windows usando el layout activo (HKL) en tiempo real."""
     if vk_code in VK_TO_NAME:
         return VK_TO_NAME[vk_code]
     if sys.platform == "win32":
-        ch = ctypes.windll.user32.MapVirtualKeyW(vk_code, 2) & 0xFFFF  # MAPVK_VK_TO_CHAR
+        user32 = ctypes.windll.user32
+        user32.MapVirtualKeyExW.argtypes = [wintypes.UINT, wintypes.UINT, wintypes.HKL]
+        user32.MapVirtualKeyExW.restype = wintypes.UINT
+        active_hkl = get_foreground_hkl() if hkl is None else hkl
+        if active_hkl:
+            mapped = user32.MapVirtualKeyExW(vk_code, 2, wintypes.HKL(active_hkl))
+        else:
+            mapped = user32.MapVirtualKeyW(vk_code, 2)
+        ch = mapped & 0xFFFF  # Ignora bit de tecla muerta (0x80000000) y conserva carácter base
         if ch >= 32:
             c = chr(ch).lower()
             return NAME_TO_ALIAS.get(c, c)
+    if vk_code in OEM_FALLBACK_NAMES:
+        return OEM_FALLBACK_NAMES[vk_code]
     return f"vk_{vk_code:02x}"
 
 
@@ -439,7 +492,7 @@ class KeyboardHookManager:
                         else:
                             self._pending_modifier_vk = None
                             mods = _current_modifiers()
-                            key_name = vk_to_key_name(vk)
+                            key_name = vk_to_key_name(vk, hkl=get_foreground_hkl())
                             combo = "+".join([*mods, key_name]) if mods else key_name
                             suppress = bool(self._should_suppress and self._should_suppress(combo))
                             if vk not in self._pressed_vks:

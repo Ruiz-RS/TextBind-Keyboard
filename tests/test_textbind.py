@@ -16,7 +16,14 @@ from textbind.devices import (
     format_device_summary,
 )
 from textbind.hotkey_engine import HotkeyEngine, normalize_hotkey
-from textbind.win32_input import VK_ADD, VK_F1, VK_OEM_102, canonicalize_key_name, vk_to_key_name
+from textbind.win32_input import (
+    VK_ADD,
+    VK_F1,
+    VK_OEM_102,
+    canonicalize_key_name,
+    get_active_keyboard_layout,
+    vk_to_key_name,
+)
 from textbind.mouse_hook import (
     WM_MBUTTONDOWN,
     WM_MOUSEWHEEL,
@@ -126,6 +133,10 @@ class TestHotkeyEngine(unittest.TestCase):
         self.assertEqual(vk_to_key_name(VK_F1 + 7), "f8")
         self.assertEqual(vk_to_key_name(VK_ADD), "plus")
         self.assertEqual(vk_to_key_name(VK_OEM_102), "<")
+        lang_id, label = get_active_keyboard_layout()
+        self.assertGreater(lang_id, 0)
+        self.assertTrue(len(label) > 0)
+        self.assertTrue(len(vk_to_key_name(0xC0)) >= 1)
 
     def test_reload_registers_keyboard_macros(self) -> None:
         cfg = AppConfig(

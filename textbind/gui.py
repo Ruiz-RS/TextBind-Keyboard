@@ -35,6 +35,7 @@ from .hotkey_engine import HotkeyEngine, normalize_hotkey
 from .mouse_hook import format_trigger_label
 from .tray import TrayController, create_brand_icon_image
 from .updater import ReleaseInfo, check_latest_release, download_and_launch_updater
+from .win32_input import get_active_keyboard_layout
 
 
 class TextBindApp:
@@ -326,11 +327,14 @@ class TextBindApp:
 
     def _refresh_devices(self) -> None:
         self._devices = [d for d in list_input_devices() if d.device_type == "keyboard"]
+        _, layout_name = get_active_keyboard_layout()
         if self._devices:
             kb = self._devices[0]
-            self.devices_bar.configure(text=f"Teclado detectado: {kb.name}  •  {kb.vid_pid}  •  {kb.connection}")
+            self.devices_bar.configure(
+                text=f"Teclado detectado: {kb.name}  •  {kb.vid_pid}  •  {kb.connection}  •  Idioma: {layout_name}"
+            )
         else:
-            self.devices_bar.configure(text="Teclado: Estándar HID")
+            self.devices_bar.configure(text=f"Teclado: Estándar HID  •  Idioma: {layout_name}")
 
     def _refresh_and_redraw(self) -> None:
         self._refresh_devices()
@@ -706,8 +710,10 @@ class TextBindApp:
         self._set_status("Selecciona una tecla en el diagrama o usa 'Capturar...'.")
 
     def _start_key_capture(self) -> None:
+        self._refresh_devices()
+        _, layout_name = get_active_keyboard_layout()
         self.capture_btn.configure(text="Presiona...", state="disabled")
-        self._set_status("Esperando tecla... (Ej: F8, AltGr, Ctrl+Alt+1)")
+        self._set_status(f"Esperando tecla ({layout_name})... Ej: F8, AltGr, Ñ, <, Ctrl+Alt+1")
 
         def on_captured(hk: str) -> None:
             self.root.after(0, lambda: self._finish_key_capture(hk))
