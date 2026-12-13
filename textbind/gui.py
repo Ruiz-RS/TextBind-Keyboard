@@ -1,4 +1,4 @@
-"""Panel de configuración gráfico (Tkinter) con estética espacial oscura para TextBind Keyboard."""
+"""Panel de configuración gráfico (Tkinter) estilo Logitech G HUB para TextBind Keyboard."""
 
 from __future__ import annotations
 
@@ -12,39 +12,48 @@ from PIL import ImageTk
 from . import APP_NAME, __version__
 from .autostart import is_autostart_enabled, set_autostart
 from .config import AppConfig, MacroItem, save_config
-from .devices import format_device_summary, list_input_devices
+from .devices import InputDeviceInfo, format_device_summary, list_input_devices
+from .ghub_canvas import (
+    ACCENT_CYAN,
+    ACCENT_CYAN_HOVER,
+    ACCENT_PURPLE,
+    ACCENT_PURPLE_HOVER,
+    AMBER,
+    BG_CARD,
+    BG_CARD_HOVER,
+    BG_INPUT,
+    BG_MAIN,
+    BG_SURFACE,
+    BORDER,
+    FG_MUTED,
+    FG_TEXT,
+    GREEN,
+    RED,
+    InteractiveKeyboardCanvas,
+    InteractiveMouseCanvas,
+    draw_keyboard_thumbnail,
+    draw_mouse_thumbnail,
+)
 from .hotkey_engine import HotkeyEngine, normalize_hotkey
-from .mouse_hook import format_trigger_label
+from .mouse_hook import format_trigger_label, is_mouse_trigger
 from .tray import TrayController, create_brand_icon_image
-
-# Paleta espacial futurista (alineada con el sistema de diseño)
-BG_MAIN = "#030014"
-BG_CARD = "#0B0720"
-BG_INPUT = "#060314"
-FG_TEXT = "#F8FAFC"
-FG_MUTED = "#94A3B8"
-ACCENT_PURPLE = "#A855F7"
-ACCENT_PURPLE_HOVER = "#9333EA"
-ACCENT_BLUE = "#3B82F6"
-ACCENT_BLUE_HOVER = "#2563EB"
-GREEN = "#22C55E"
-AMBER = "#F59E0B"
-RED = "#EF4444"
-BORDER = "#241B4B"
 
 
 class TextBindApp:
-    """Aplicación principal con GUI Tkinter, motor de hotkeys y bandeja."""
+    """Aplicación principal con GUI estilo Logitech G HUB, motor de hotkeys y bandeja."""
 
     def __init__(self, config: AppConfig, start_minimized: bool = False) -> None:
         self.config = config
         self._notified_tray_once = False
         self._selected_id: str | None = None
+        self._devices: list[InputDeviceInfo] = []
+        self._active_device: InputDeviceInfo | None = None
+        self._interactive_canvas: InteractiveMouseCanvas | InteractiveKeyboardCanvas | None = None
 
         self.root = tk.Tk()
-        self.root.title(f"{APP_NAME} v{__version__} — Panel de Control")
-        self.root.geometry("1020x670")
-        self.root.minsize(880, 580)
+        self.root.title(f"{APP_NAME} v{__version__} — Device Studio")
+        self.root.geometry("1160x730")
+        self.root.minsize(960, 620)
         self.root.configure(bg=BG_MAIN)
 
         self._window_icon = ImageTk.PhotoImage(create_brand_icon_image(paused=config.paused, size=64))
@@ -66,15 +75,12 @@ class TextBindApp:
             is_paused=lambda: self.config.paused,
         )
 
+        self._init_vars()
         self._configure_styles()
-        self._build_ui()
+        self._build_shell()
+        self._refresh_devices()
+        self._show_home_view()
         self._sync_autostart_on_boot()
-        self._refresh_macro_list()
-
-        if self.config.macros:
-            self._select_macro_by_id(self.config.macros[0].id)
-        else:
-            self._clear_editor()
 
         warnings = self.engine.reload(self.config)
         if warnings:
@@ -85,18 +91,33 @@ class TextBindApp:
         if start_minimized:
             self.root.withdraw()
 
+    def _init_vars(self) -> None:
+        self.name_var = tk.StringVar()
+        self.hotkey_var = tk.StringVar()
+        self.search_var = tk.StringVar()
+        self.mode_var = tk.StringVar(value="paste")
+        self.enter_var = tk.BooleanVar(value=False)
+        self.enabled_var = tk.BooleanVar(value=True)
+        self.autostart_var = tk.BooleanVar(value=self.config.autostart)
+        self.start_min_var = tk.BooleanVar(value=self.config.start_minimized)
+        self.restore_clip_var = tk.BooleanVar(value=self.config.restore_clipboard)
+        self.delay_var = tk.StringVar(value=str(self.config.send_delay_ms))
+
     def _configure_styles(self) -> None:
         style = ttk.Style(self.root)
         style.theme_use("clam")
 
         style.configure(".", background=BG_MAIN, foreground=FG_TEXT, font=("Segoe UI", 10))
         style.configure("TLabel", background=BG_CARD, foreground=FG_TEXT)
-        style.configure("Title.TLabel", background=BG_MAIN, foreground=FG_TEXT, font=("Segoe UI", 16, "bold"))
+        style.configure("Title.TLabel", background=BG_MAIN, foreground=FG_TEXT, font=("Segoe UI", 15, "bold"))
         style.configure("Subtitle.TLabel", background=BG_MAIN, foreground=FG_MUTED, font=("Segoe UI", 9))
-        style.configure("Section.TLabel", background=BG_CARD, foreground=ACCENT_PURPLE, font=("Segoe UI", 10, "bold"))
+        style.configure("Section.TLabel", background=BG_CARD, foreground=ACCENT_CYAN, font=("Segoe UI", 9, "bold"))
 
-        style.configure("TCheckbutton", background=BG_CARD, foreground=FG_TEXT, focuscolor=BG_CARD)
-        style.map("TCheckbutton", background=[("active", BG_CARD)], foreground=[("active", FG_TEXT)])
+        style.configure("TCheckbutton", background=BG_SURFACE, foreground=FG_TEXT, focuscolor=BG_SURFACE)
+        style.map("TCheckbutton", background=[("active", BG_SURFACE)], foreground=[("active", FG_TEXT)])
+
+        style.configure("Card.TCheckbutton", background=BG_CARD, foreground=FG_TEXT, focuscolor=BG_CARD)
+        style.map("Card.TCheckbutton", background=[("active", BG_CARD)], foreground=[("active", FG_TEXT)])
 
         style.configure("TRadiobutton", background=BG_CARD, foreground=FG_TEXT, focuscolor=BG_CARD)
         style.map("TRadiobutton", background=[("active", BG_CARD)])
@@ -112,14 +133,14 @@ class TextBindApp:
         )
         style.configure(
             "Treeview.Heading",
-            background="#161036",
+            background="#1A1F2E",
             foreground=FG_TEXT,
             relief="flat",
             font=("Segoe UI", 9, "bold"),
         )
         style.map(
             "Treeview",
-            background=[("selected", "#581C87")],
+            background=[("selected", "#1D4ED8")],
             foreground=[("selected", "#FFFFFF")],
         )
 
@@ -128,9 +149,9 @@ class TextBindApp:
         parent: tk.Widget,
         text: str,
         command: Callable[[], None],
-        bg: str = "#1A133B",
+        bg: str = "#1C2130",
         fg: str = FG_TEXT,
-        hover_bg: str = "#2A1F5C",
+        hover_bg: str = "#283045",
         padx: int = 12,
         pady: int = 6,
     ) -> tk.Button:
@@ -150,19 +171,29 @@ class TextBindApp:
             font=("Segoe UI", 9, "bold"),
         )
 
-    def _build_ui(self) -> None:
-        # Barra superior
-        header = tk.Frame(self.root, bg=BG_MAIN, padx=18, pady=14)
+    def _build_shell(self) -> None:
+        # Barra superior fija estilo G HUB
+        header = tk.Frame(self.root, bg=BG_MAIN, padx=20, pady=12)
         header.pack(fill="x")
 
-        title_box = tk.Frame(header, bg=BG_MAIN)
-        title_box.pack(side="left")
+        left_hdr = tk.Frame(header, bg=BG_MAIN)
+        left_hdr.pack(side="left")
 
-        ttk.Label(title_box, text=APP_NAME, style="Title.TLabel").pack(side="left")
+        self.back_btn = self._make_button(
+            left_hdr,
+            "← Dispositivos",
+            self._show_home_view,
+            bg=BG_CARD,
+            hover_bg=BG_CARD_HOVER,
+        )
+
+        self.header_title = ttk.Label(left_hdr, text=APP_NAME, style="Title.TLabel")
+        self.header_title.pack(side="left")
+
         self.status_badge = tk.Label(
-            title_box,
+            left_hdr,
             text="",
-            bg="#130D2E",
+            bg=BG_SURFACE,
             fg=GREEN,
             padx=10,
             pady=3,
@@ -177,8 +208,8 @@ class TextBindApp:
 
         self._make_button(
             header_actions,
-            "Dispositivos HID",
-            self._open_devices_dialog,
+            "Actualizar USB",
+            self._refresh_and_redraw,
         ).pack(side="left", padx=(0, 8))
 
         self.pause_btn = self._make_button(
@@ -192,103 +223,421 @@ class TextBindApp:
             header_actions,
             "Minimizar a bandeja",
             self.hide_to_tray,
-            bg=ACCENT_BLUE,
-            hover_bg=ACCENT_BLUE_HOVER,
+            bg=ACCENT_CYAN,
+            hover_bg=ACCENT_CYAN_HOVER,
         ).pack(side="left", padx=(0, 8))
 
         self._make_button(
             header_actions,
-            "Cerrar proceso",
+            "Cerrar",
             self.exit_app,
             bg="#7F1D1D",
             hover_bg="#991B1B",
         ).pack(side="left")
 
-        # Línea luminosa sutil bajo el header
-        tk.Frame(self.root, bg=ACCENT_PURPLE, height=1).pack(fill="x", padx=18, pady=(0, 12))
+        tk.Frame(self.root, bg=BORDER, height=1).pack(fill="x", padx=20)
 
-        # Contenedor central
-        body = tk.Frame(self.root, bg=BG_MAIN, padx=18)
-        body.pack(fill="both", expand=True)
-        body.columnconfigure(0, weight=5)
-        body.columnconfigure(1, weight=6)
-        body.rowconfigure(0, weight=1)
+        # Contenedor principal dinámico (Home o Workspace del dispositivo)
+        self.stage = tk.Frame(self.root, bg=BG_MAIN)
+        self.stage.pack(fill="both", expand=True, padx=20, pady=12)
 
-        # Panel Izquierdo: Lista de atajos
-        left_card = tk.Frame(
-            body,
+        # Barra inferior de configuración general
+        settings_card = tk.Frame(
+            self.root,
+            bg=BG_SURFACE,
+            padx=16,
+            pady=9,
+            highlightbackground=BORDER,
+            highlightthickness=1,
+        )
+        settings_card.pack(fill="x", padx=20, pady=(0, 4))
+
+        ttk.Checkbutton(
+            settings_card,
+            text="Iniciar con Windows",
+            variable=self.autostart_var,
+            command=self._on_general_setting_changed,
+        ).pack(side="left", padx=(0, 16))
+
+        ttk.Checkbutton(
+            settings_card,
+            text="Iniciar minimizado",
+            variable=self.start_min_var,
+            command=self._on_general_setting_changed,
+        ).pack(side="left", padx=(0, 16))
+
+        ttk.Checkbutton(
+            settings_card,
+            text="Restaurar portapapeles",
+            variable=self.restore_clip_var,
+            command=self._on_general_setting_changed,
+        ).pack(side="left", padx=(0, 16))
+
+        delay_box = tk.Frame(settings_card, bg=BG_SURFACE)
+        delay_box.pack(side="right")
+        tk.Label(delay_box, text="Retraso (ms):", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 9)).pack(
+            side="left", padx=(0, 6)
+        )
+        delay_spin = tk.Spinbox(
+            delay_box,
+            from_=0,
+            to=2000,
+            increment=10,
+            width=6,
+            textvariable=self.delay_var,
+            command=self._on_general_setting_changed,
+            bg=BG_INPUT,
+            fg=FG_TEXT,
+            buttonbackground=BG_CARD,
+            relief="flat",
+        )
+        delay_spin.pack(side="left")
+        delay_spin.bind("<FocusOut>", lambda _e: self._on_general_setting_changed())
+        delay_spin.bind("<Return>", lambda _e: self._on_general_setting_changed())
+
+        # Barra de dispositivos y estado
+        self.devices_bar = tk.Label(
+            self.root,
+            text="",
+            bg="#080A0F",
+            fg=ACCENT_CYAN,
+            anchor="w",
+            padx=20,
+            pady=4,
+            font=("Segoe UI", 8, "bold"),
+        )
+        self.devices_bar.pack(fill="x")
+
+        self.status_bar = tk.Label(
+            self.root,
+            text=f"Listo. Al cerrar esta ventana, {APP_NAME} seguirá activo en la bandeja del sistema.",
+            bg=BG_MAIN,
+            fg=FG_MUTED,
+            anchor="w",
+            padx=20,
+            pady=5,
+            font=("Segoe UI", 9),
+        )
+        self.status_bar.pack(fill="x")
+
+        self._update_pause_ui()
+
+    def _clear_stage(self) -> None:
+        self._interactive_canvas = None
+        for child in self.stage.winfo_children():
+            child.destroy()
+
+    def _refresh_devices(self) -> None:
+        self._devices = list_input_devices()
+        self.devices_bar.configure(text=format_device_summary(self._devices))
+
+    def _refresh_and_redraw(self) -> None:
+        self._refresh_devices()
+        if self._active_device is None:
+            self._show_home_view()
+        else:
+            matched = next(
+                (d for d in self._devices if d.device_type == self._active_device.device_type and d.vid_pid == self._active_device.vid_pid),
+                None,
+            )
+            if matched is not None:
+                self._show_device_view(matched)
+            else:
+                self._show_home_view()
+        self._set_status(f"Dispositivos USB actualizados: {len(self._devices)} periférico(s) detectado(s).")
+
+    def _count_macros_for_type(self, dev_type: str) -> int:
+        if dev_type == "mouse":
+            return sum(1 for m in self.config.macros if m.enabled and is_mouse_trigger(m.hotkey))
+        return sum(1 for m in self.config.macros if m.enabled and not is_mouse_trigger(m.hotkey))
+
+    def _show_home_view(self) -> None:
+        self._active_device = None
+        self.back_btn.pack_forget()
+        self.header_title.configure(text=APP_NAME)
+        self._clear_stage()
+
+        intro = tk.Frame(self.stage, bg=BG_MAIN)
+        intro.pack(fill="x", pady=(4, 16))
+        tk.Label(
+            intro,
+            text="ELIGE EL DISPOSITIVO QUE QUIERES CONFIGURAR",
+            bg=BG_MAIN,
+            fg=FG_TEXT,
+            font=("Segoe UI", 13, "bold"),
+        ).pack(anchor="w")
+        tk.Label(
+            intro,
+            text="Se muestran únicamente tu teclado y mouse USB / 2.4G conectados en este equipo.",
+            bg=BG_MAIN,
+            fg=FG_MUTED,
+            font=("Segoe UI", 9),
+        ).pack(anchor="w", pady=(2, 0))
+
+        grid_wrap = tk.Frame(self.stage, bg=BG_MAIN)
+        grid_wrap.pack(fill="both", expand=True)
+
+        if not self._devices:
+            empty = tk.Frame(grid_wrap, bg=BG_CARD, padx=30, pady=40, highlightbackground=BORDER, highlightthickness=1)
+            empty.pack(expand=True)
+            tk.Label(
+                empty,
+                text="No se detectaron teclados o ratones HID/USB.",
+                bg=BG_CARD,
+                fg=FG_TEXT,
+                font=("Segoe UI", 12, "bold"),
+            ).pack()
+            self._make_button(empty, "Reintentar detección", self._refresh_and_redraw, bg=ACCENT_CYAN).pack(pady=(12, 0))
+            return
+
+        cols = min(len(self._devices), 2)
+        for col_idx in range(cols):
+            grid_wrap.columnconfigure(col_idx, weight=1, uniform="devcards")
+        grid_wrap.rowconfigure(0, weight=1)
+
+        for idx, dev in enumerate(self._devices):
+            row = idx // cols
+            col = idx % cols
+            self._build_device_card(grid_wrap, dev, row, col)
+
+    def _build_device_card(self, parent: tk.Widget, dev: InputDeviceInfo, row: int, col: int) -> None:
+        card = tk.Frame(
+            parent,
             bg=BG_CARD,
-            padx=14,
+            padx=20,
+            pady=18,
+            highlightbackground=BORDER,
+            highlightthickness=1,
+            cursor="hand2",
+        )
+        card.grid(row=row, column=col, sticky="nsew", padx=10, pady=8)
+
+        top_row = tk.Frame(card, bg=BG_CARD)
+        top_row.pack(fill="x")
+
+        type_badge = "TECLADO" if dev.device_type == "keyboard" else "MOUSE"
+        tk.Label(
+            top_row,
+            text=type_badge,
+            bg="#0F293D",
+            fg=ACCENT_CYAN,
+            padx=8,
+            pady=2,
+            font=("Segoe UI", 8, "bold"),
+        ).pack(side="left")
+
+        tk.Label(
+            top_row,
+            text=f"● {dev.connection}  •  {dev.vid_pid}",
+            bg=BG_CARD,
+            fg=GREEN,
+            font=("Segoe UI", 8, "bold"),
+        ).pack(side="right")
+
+        tk.Label(
+            card,
+            text=dev.name,
+            bg=BG_CARD,
+            fg=FG_TEXT,
+            font=("Segoe UI", 13, "bold"),
+            anchor="w",
+        ).pack(fill="x", pady=(10, 2))
+
+        cap_txt = f"{dev.count} teclas" if dev.device_type == "keyboard" else f"{dev.count} botones"
+        tk.Label(
+            card,
+            text=f"{dev.brand or dev.manufacturer or 'HID Estándar'}  •  {cap_txt}",
+            bg=BG_CARD,
+            fg=FG_MUTED,
+            font=("Segoe UI", 9),
+            anchor="w",
+        ).pack(fill="x", pady=(0, 8))
+
+        preview = tk.Canvas(card, width=280, height=170, bg=BG_CARD, highlightthickness=0, bd=0, cursor="hand2")
+        preview.pack(expand=True, pady=6)
+        if dev.device_type == "mouse":
+            draw_mouse_thumbnail(preview, width=280, height=170)
+        else:
+            draw_keyboard_thumbnail(preview, width=280, height=170)
+
+        footer = tk.Frame(card, bg=BG_CARD)
+        footer.pack(fill="x", pady=(8, 0))
+
+        active_count = self._count_macros_for_type(dev.device_type)
+        tk.Label(
+            footer,
+            text=f"{active_count} atajo(s) activo(s)",
+            bg=BG_CARD,
+            fg=ACCENT_PURPLE if active_count else FG_MUTED,
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="left")
+
+        open_cmd = lambda d=dev: self._show_device_view(d)
+        self._make_button(
+            footer,
+            "Configurar →",
+            open_cmd,
+            bg=ACCENT_CYAN,
+            hover_bg=ACCENT_CYAN_HOVER,
+            padx=16,
+            pady=6,
+        ).pack(side="right")
+
+        def on_enter(_e: object) -> None:
+            card.configure(highlightbackground=ACCENT_CYAN)
+
+        def on_leave(_e: object) -> None:
+            card.configure(highlightbackground=BORDER)
+
+        for widget in (card, preview):
+            widget.bind("<Button-1>", lambda _e, fn=open_cmd: fn())
+            widget.bind("<Enter>", on_enter)
+            widget.bind("<Leave>", on_leave)
+
+    def _show_device_view(self, device: InputDeviceInfo) -> None:
+        self._active_device = device
+        self.back_btn.pack(side="left", padx=(0, 12), before=self.header_title)
+        short_type = "Teclado" if device.device_type == "keyboard" else "Mouse"
+        self.header_title.configure(text=f"{short_type} — {device.name}")
+        self._clear_stage()
+
+        self.stage.columnconfigure(0, weight=3, minsize=270)
+        self.stage.columnconfigure(1, weight=5, minsize=430)
+        self.stage.columnconfigure(2, weight=4, minsize=320)
+        self.stage.rowconfigure(0, weight=1)
+
+        # 1. Panel Izquierdo: Asignaciones (Estilo G HUB)
+        left_card = tk.Frame(
+            self.stage,
+            bg=BG_CARD,
+            padx=12,
             pady=12,
             highlightbackground=BORDER,
             highlightthickness=1,
         )
         left_card.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
 
-        ttk.Label(left_card, text="ATAJOS CONFIGURADOS", style="Section.TLabel").pack(anchor="w", pady=(0, 8))
+        tk.Label(left_card, text="ASIGNACIONES", bg=BG_CARD, fg=FG_TEXT, font=("Segoe UI", 12, "bold")).pack(
+            anchor="w", pady=(0, 4)
+        )
+        tk.Label(
+            left_card,
+            text="Haz clic en una tecla/botón del diagrama o selecciona un atajo.",
+            bg=BG_CARD,
+            fg=FG_MUTED,
+            font=("Segoe UI", 8),
+            wraplength=240,
+            justify="left",
+        ).pack(anchor="w", pady=(0, 8))
+
+        search_entry = tk.Entry(
+            left_card,
+            textvariable=self.search_var,
+            bg=BG_INPUT,
+            fg=FG_TEXT,
+            insertbackground=FG_TEXT,
+            relief="flat",
+            highlightbackground=BORDER,
+            highlightthickness=1,
+            font=("Segoe UI", 9),
+        )
+        search_entry.pack(fill="x", ipady=4, pady=(0, 8))
+        search_entry.bind("<KeyRelease>", lambda _e: self._refresh_macro_list())
 
         tree_frame = tk.Frame(left_card, bg=BG_INPUT)
         tree_frame.pack(fill="both", expand=True)
 
-        columns = ("estado", "tecla", "nombre", "preview")
+        columns = ("estado", "tecla", "nombre")
         self.tree = ttk.Treeview(tree_frame, columns=columns, show="headings", selectmode="browse")
         self.tree.heading("estado", text="Estado")
-        self.tree.heading("tecla", text="Tecla")
+        self.tree.heading("tecla", text="Disparador")
         self.tree.heading("nombre", text="Nombre")
-        self.tree.heading("preview", text="Texto")
-
-        self.tree.column("estado", width=65, anchor="center", stretch=False)
-        self.tree.column("tecla", width=100, anchor="w", stretch=False)
-        self.tree.column("nombre", width=130, anchor="w")
-        self.tree.column("preview", width=165, anchor="w")
+        self.tree.column("estado", width=58, anchor="center", stretch=False)
+        self.tree.column("tecla", width=105, anchor="w", stretch=False)
+        self.tree.column("nombre", width=110, anchor="w")
 
         scroll = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scroll.set)
         self.tree.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
-
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
 
-        list_btns = tk.Frame(left_card, bg=BG_CARD, pady=10)
+        list_btns = tk.Frame(left_card, bg=BG_CARD, pady=8)
         list_btns.pack(fill="x")
-
         self._make_button(
             list_btns,
-            "+ Nuevo atajo",
+            "+ Nuevo",
             self._new_macro,
-            bg=ACCENT_PURPLE,
-            hover_bg=ACCENT_PURPLE_HOVER,
-        ).pack(side="left", padx=(0, 6))
-
-        self._make_button(
-            list_btns,
-            "Activar / Pausar",
-            self._toggle_selected_macro,
-        ).pack(side="left", padx=(0, 6))
-
+            bg=ACCENT_CYAN,
+            hover_bg=ACCENT_CYAN_HOVER,
+            padx=10,
+            pady=5,
+        ).pack(side="left", padx=(0, 4))
+        self._make_button(list_btns, "Activar/Pausar", self._toggle_selected_macro, padx=8, pady=5).pack(
+            side="left", padx=(0, 4)
+        )
         self._make_button(
             list_btns,
             "Eliminar",
             self._delete_selected_macro,
             bg="#7F1D1D",
             hover_bg="#991B1B",
+            padx=8,
+            pady=5,
         ).pack(side="right")
 
-        # Panel Derecho: Editor
+        # 2. Panel Central: Diagrama Interactivo del Dispositivo
+        center_box = tk.Frame(
+            self.stage,
+            bg=BG_MAIN,
+            highlightbackground=BORDER,
+            highlightthickness=1,
+        )
+        center_box.grid(row=0, column=1, sticky="nsew", padx=8)
+
+        diagram_hdr = tk.Frame(center_box, bg=BG_SURFACE, padx=14, pady=8)
+        diagram_hdr.pack(fill="x")
+        tk.Label(
+            diagram_hdr,
+            text=f"{device.brand}  •  {device.vid_pid}  •  {device.connection}",
+            bg=BG_SURFACE,
+            fg=ACCENT_CYAN,
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="left")
+        tk.Label(
+            diagram_hdr,
+            text="Haz clic en un botón/tecla para asignar",
+            bg=BG_SURFACE,
+            fg=FG_MUTED,
+            font=("Segoe UI", 8),
+        ).pack(side="right")
+
+        if device.device_type == "mouse":
+            self._interactive_canvas = InteractiveMouseCanvas(
+                center_box,
+                on_select_trigger=self._on_diagram_trigger_selected,
+            )
+        else:
+            self._interactive_canvas = InteractiveKeyboardCanvas(
+                center_box,
+                on_select_trigger=self._on_diagram_trigger_selected,
+            )
+        self._interactive_canvas.pack(fill="both", expand=True)
+
+        # 3. Panel Derecho: Editor de Macro
         right_card = tk.Frame(
-            body,
+            self.stage,
             bg=BG_CARD,
-            padx=16,
+            padx=14,
             pady=12,
             highlightbackground=BORDER,
             highlightthickness=1,
         )
-        right_card.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+        right_card.grid(row=0, column=2, sticky="nsew", padx=(8, 0))
 
         ttk.Label(right_card, text="CONFIGURAR ATAJO", style="Section.TLabel").pack(anchor="w", pady=(0, 10))
 
         ttk.Label(right_card, text="Nombre o descripción:").pack(anchor="w")
-        self.name_var = tk.StringVar()
         self.name_entry = tk.Entry(
             right_card,
             textvariable=self.name_var,
@@ -302,32 +651,31 @@ class TextBindApp:
         )
         self.name_entry.pack(fill="x", ipady=5, pady=(3, 10))
 
-        ttk.Label(right_card, text="Tecla, combinación o botón del mouse (ej: f8, mouse:x1, mouse:x2):").pack(
-            anchor="w"
-        )
+        ttk.Label(right_card, text="Tecla o botón asignado:").pack(anchor="w")
         hk_row = tk.Frame(right_card, bg=BG_CARD)
         hk_row.pack(fill="x", pady=(3, 10))
 
-        self.hotkey_var = tk.StringVar()
         self.hotkey_entry = tk.Entry(
             hk_row,
             textvariable=self.hotkey_var,
             bg=BG_INPUT,
-            fg=ACCENT_PURPLE,
+            fg=ACCENT_CYAN,
             insertbackground=FG_TEXT,
             relief="flat",
             highlightbackground=BORDER,
             highlightthickness=1,
-            font=("Consolas", 11, "bold"),
+            font=("Consolas", 10, "bold"),
         )
-        self.hotkey_entry.pack(side="left", fill="x", expand=True, ipady=5, padx=(0, 8))
+        self.hotkey_entry.pack(side="left", fill="x", expand=True, ipady=5, padx=(0, 6))
 
         self.capture_btn = self._make_button(
             hk_row,
-            "Capturar tecla / mouse...",
+            "Capturar...",
             self._start_key_capture,
-            bg=ACCENT_BLUE,
-            hover_bg=ACCENT_BLUE_HOVER,
+            bg=ACCENT_PURPLE,
+            hover_bg=ACCENT_PURPLE_HOVER,
+            padx=10,
+            pady=5,
         )
         self.capture_btn.pack(side="right")
 
@@ -350,11 +698,8 @@ class TextBindApp:
 
         mode_frame = tk.Frame(right_card, bg=BG_CARD)
         mode_frame.pack(fill="x", pady=(0, 8))
-        ttk.Label(mode_frame, text="Modo de envío:").pack(side="left", padx=(0, 12))
-
-        self.mode_var = tk.StringVar(value="paste")
-        ttk.Radiobutton(mode_frame, text="Pegar rápido (Ctrl+V)", variable=self.mode_var, value="paste").pack(
-            side="left", padx=(0, 12)
+        ttk.Radiobutton(mode_frame, text="Pegar (Ctrl+V)", variable=self.mode_var, value="paste").pack(
+            side="left", padx=(0, 10)
         )
         ttk.Radiobutton(mode_frame, text="Escribir tecla por tecla", variable=self.mode_var, value="type").pack(
             side="left"
@@ -362,116 +707,58 @@ class TextBindApp:
 
         opts_frame = tk.Frame(right_card, bg=BG_CARD)
         opts_frame.pack(fill="x", pady=(0, 12))
-
-        self.enter_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(opts_frame, text="Presionar Enter al finalizar", variable=self.enter_var).pack(
-            side="left", padx=(0, 16)
-        )
-
-        self.enabled_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(opts_frame, text="Atajo activo", variable=self.enabled_var).pack(side="left")
+        ttk.Checkbutton(
+            opts_frame,
+            text="Presionar Enter al final",
+            variable=self.enter_var,
+            style="Card.TCheckbutton",
+        ).pack(side="left", padx=(0, 12))
+        ttk.Checkbutton(
+            opts_frame,
+            text="Atajo activo",
+            variable=self.enabled_var,
+            style="Card.TCheckbutton",
+        ).pack(side="left")
 
         save_row = tk.Frame(right_card, bg=BG_CARD)
         save_row.pack(fill="x")
-
         self._make_button(
             save_row,
             "Guardar atajo",
             self._save_current_macro,
-            bg=ACCENT_PURPLE,
-            hover_bg=ACCENT_PURPLE_HOVER,
-            padx=20,
+            bg=ACCENT_CYAN,
+            hover_bg=ACCENT_CYAN_HOVER,
+            padx=18,
             pady=8,
         ).pack(side="right")
 
-        # Panel Inferior: Configuración General
-        settings_card = tk.Frame(
-            self.root,
-            bg=BG_CARD,
-            padx=14,
-            pady=10,
-            highlightbackground=BORDER,
-            highlightthickness=1,
-        )
-        settings_card.pack(fill="x", padx=18, pady=(10, 6))
+        self._refresh_macro_list()
+        children = self.tree.get_children()
+        if children:
+            self._select_macro_by_id(children[0])
+        else:
+            self._clear_editor()
+        self._sync_diagram()
 
-        ttk.Label(settings_card, text="CONFIGURACIÓN GENERAL", style="Section.TLabel").pack(anchor="w", pady=(0, 6))
+    def _on_diagram_trigger_selected(self, trigger: str) -> None:
+        norm = normalize_hotkey(trigger)
+        existing = next((m for m in self.config.macros if normalize_hotkey(m.hotkey) == norm), None)
+        if existing is not None:
+            self._select_macro_by_id(existing.id)
+            self._set_status(f"Editando '{existing.name}' ({format_trigger_label(norm)}).")
+        else:
+            if hasattr(self, "tree"):
+                self.tree.selection_remove(self.tree.selection())
+            self._clear_editor()
+            self.hotkey_var.set(norm)
+            self.name_var.set(f"Atajo {format_trigger_label(norm)}")
+            self.text_box.focus_set()
+            self._set_status(f"Seleccionado {format_trigger_label(norm)}. Escribe tu texto y presiona 'Guardar atajo'.")
+        self._sync_diagram()
 
-        settings_row = tk.Frame(settings_card, bg=BG_CARD)
-        settings_row.pack(fill="x")
-
-        self.autostart_var = tk.BooleanVar(value=self.config.autostart)
-        ttk.Checkbutton(
-            settings_row,
-            text="Iniciar automáticamente con Windows",
-            variable=self.autostart_var,
-            command=self._on_general_setting_changed,
-        ).pack(side="left", padx=(0, 18))
-
-        self.start_min_var = tk.BooleanVar(value=self.config.start_minimized)
-        ttk.Checkbutton(
-            settings_row,
-            text="Iniciar minimizado en bandeja",
-            variable=self.start_min_var,
-            command=self._on_general_setting_changed,
-        ).pack(side="left", padx=(0, 18))
-
-        self.restore_clip_var = tk.BooleanVar(value=self.config.restore_clipboard)
-        ttk.Checkbutton(
-            settings_row,
-            text="Restaurar portapapeles tras pegar",
-            variable=self.restore_clip_var,
-            command=self._on_general_setting_changed,
-        ).pack(side="left", padx=(0, 18))
-
-        delay_box = tk.Frame(settings_row, bg=BG_CARD)
-        delay_box.pack(side="right")
-        ttk.Label(delay_box, text="Retraso (ms):").pack(side="left", padx=(0, 6))
-        self.delay_var = tk.StringVar(value=str(self.config.send_delay_ms))
-        delay_spin = tk.Spinbox(
-            delay_box,
-            from_=0,
-            to=2000,
-            increment=10,
-            width=6,
-            textvariable=self.delay_var,
-            command=self._on_general_setting_changed,
-            bg=BG_INPUT,
-            fg=FG_TEXT,
-            buttonbackground="#1A133B",
-            relief="flat",
-        )
-        delay_spin.pack(side="left")
-        delay_spin.bind("<FocusOut>", lambda _e: self._on_general_setting_changed())
-        delay_spin.bind("<Return>", lambda _e: self._on_general_setting_changed())
-
-        # Barra de estado inferior
-        # Barra de dispositivos detectados + estado inferior
-        self.devices_bar = tk.Label(
-            self.root,
-            text=format_device_summary(list_input_devices()),
-            bg="#080519",
-            fg=ACCENT_BLUE,
-            anchor="w",
-            padx=18,
-            pady=4,
-            font=("Segoe UI", 8, "bold"),
-        )
-        self.devices_bar.pack(fill="x")
-
-        self.status_bar = tk.Label(
-            self.root,
-            text=f"Listo. Al cerrar esta ventana, {APP_NAME} seguirá activo en la bandeja del sistema.",
-            bg=BG_MAIN,
-            fg=FG_MUTED,
-            anchor="w",
-            padx=18,
-            pady=6,
-            font=("Segoe UI", 9),
-        )
-        self.status_bar.pack(fill="x")
-
-        self._update_pause_ui()
+    def _sync_diagram(self) -> None:
+        if self._interactive_canvas is not None:
+            self._interactive_canvas.set_state(self.config.macros, self.hotkey_var.get())
 
     def _sync_autostart_on_boot(self) -> None:
         if self.config.autostart:
@@ -493,24 +780,38 @@ class TextBindApp:
     def _set_status(self, message: str, is_error: bool = False) -> None:
         self.status_bar.configure(text=message, fg=RED if is_error else FG_MUTED)
 
+    def _macros_for_active_device(self) -> list[MacroItem]:
+        query = self.search_var.get().strip().lower()
+        items = self.config.macros
+        if self._active_device is not None:
+            want_mouse = self._active_device.device_type == "mouse"
+            items = [m for m in items if is_mouse_trigger(m.hotkey) == want_mouse]
+        if query:
+            items = [
+                m
+                for m in items
+                if query in m.name.lower() or query in m.hotkey.lower() or query in m.text.lower()
+            ]
+        return items
+
     def _refresh_macro_list(self) -> None:
+        if not hasattr(self, "tree"):
+            return
         for row in self.tree.get_children():
             self.tree.delete(row)
 
-        for macro in self.config.macros:
+        for macro in self._macros_for_active_device():
             estado = "Activo" if macro.enabled else "Pausado"
-            preview = macro.text.replace("\n", " ").strip()
-            if len(preview) > 36:
-                preview = preview[:33] + "..."
             self.tree.insert(
                 "",
                 "end",
                 iid=macro.id,
-                values=(estado, format_trigger_label(macro.hotkey), macro.name, preview),
+                values=(estado, format_trigger_label(macro.hotkey), macro.name),
             )
+        self._sync_diagram()
 
     def _select_macro_by_id(self, macro_id: str) -> None:
-        if macro_id in self.tree.get_children():
+        if hasattr(self, "tree") and macro_id in self.tree.get_children():
             self.tree.selection_set(macro_id)
             self.tree.focus(macro_id)
             self._load_macro_into_editor(macro_id)
@@ -540,25 +841,30 @@ class TextBindApp:
         self.mode_var.set(macro.mode)
         self.enter_var.set(macro.press_enter)
         self.enabled_var.set(macro.enabled)
+        self._sync_diagram()
 
     def _clear_editor(self) -> None:
         self._selected_id = None
         self.name_var.set("")
         self.hotkey_var.set("")
-        self.text_box.delete("1.0", "end")
+        if hasattr(self, "text_box"):
+            self.text_box.delete("1.0", "end")
         self.mode_var.set("paste")
         self.enter_var.set(False)
         self.enabled_var.set(True)
+        self._sync_diagram()
 
     def _new_macro(self) -> None:
-        self.tree.selection_remove(self.tree.selection())
+        if hasattr(self, "tree"):
+            self.tree.selection_remove(self.tree.selection())
         self._clear_editor()
         self.name_var.set("Nuevo atajo")
-        self.name_entry.focus_set()
-        self._set_status("Configura la tecla y el texto, luego presiona 'Guardar atajo'.")
+        if hasattr(self, "name_entry"):
+            self.name_entry.focus_set()
+        self._set_status("Selecciona una tecla/botón en el diagrama o usa 'Capturar...'.")
 
     def _start_key_capture(self) -> None:
-        self.capture_btn.configure(text="Presiona tecla o mouse...", state="disabled")
+        self.capture_btn.configure(text="Presiona...", state="disabled")
         self._set_status("Esperando tecla o botón del mouse... (Ej: F8, Ctrl+Alt+1, Mouse Lateral X1/X2)")
 
         def on_captured(hk: str) -> None:
@@ -570,59 +876,14 @@ class TextBindApp:
         self.engine.capture_hotkey_async(on_captured=on_captured, on_error=on_err)
 
     def _finish_key_capture(self, hk: str, error: str | None = None) -> None:
-        self.capture_btn.configure(text="Capturar tecla / mouse...", state="normal")
+        if hasattr(self, "capture_btn") and self.capture_btn.winfo_exists():
+            self.capture_btn.configure(text="Capturar...", state="normal")
         if error:
             self._set_status(f"Error al capturar: {error}", is_error=True)
             return
         self.hotkey_var.set(hk)
+        self._sync_diagram()
         self._set_status(f"Disparador capturado: {format_trigger_label(hk)} ({hk}). No olvides guardar.")
-
-    def _open_devices_dialog(self) -> None:
-        win = tk.Toplevel(self.root)
-        win.title(f"{APP_NAME} — Dispositivos HID Detectados")
-        win.geometry("680x360")
-        win.configure(bg=BG_MAIN)
-        win.transient(self.root)
-        win.grab_set()
-
-        tk.Label(
-            win,
-            text="Teclados y Ratones detectados (Windows Raw Input / HID)",
-            bg=BG_MAIN,
-            fg=FG_TEXT,
-            font=("Segoe UI", 12, "bold"),
-        ).pack(anchor="w", padx=16, pady=(14, 8))
-
-        cols = ("tipo", "nombre", "vidpid", "capacidad")
-        tree = ttk.Treeview(win, columns=cols, show="headings")
-        tree.heading("tipo", text="Tipo")
-        tree.heading("nombre", text="Dispositivo / Marca")
-        tree.heading("vidpid", text="VID:PID")
-        tree.heading("capacidad", text="Teclas / Botones")
-        tree.column("tipo", width=90, anchor="center", stretch=False)
-        tree.column("nombre", width=330, anchor="w")
-        tree.column("vidpid", width=95, anchor="center", stretch=False)
-        tree.column("capacidad", width=120, anchor="center", stretch=False)
-        tree.pack(fill="both", expand=True, padx=16, pady=(0, 10))
-
-        def populate() -> None:
-            for item in tree.get_children():
-                tree.delete(item)
-            devs = list_input_devices()
-            self.devices_bar.configure(text=format_device_summary(devs))
-            for d in devs:
-                tipo = "Teclado" if d.device_type == "keyboard" else "Mouse"
-                cap = f"{d.count} teclas" if d.device_type == "keyboard" else f"{d.count} botones"
-                tree.insert("", "end", values=(tipo, d.name, d.vid_pid, cap))
-
-        populate()
-
-        btn_row = tk.Frame(win, bg=BG_MAIN, padx=16, pady=10)
-        btn_row.pack(fill="x")
-        self._make_button(btn_row, "Actualizar lista", populate, bg=ACCENT_BLUE, hover_bg=ACCENT_BLUE_HOVER).pack(
-            side="left"
-        )
-        self._make_button(btn_row, "Cerrar", win.destroy).pack(side="right")
 
     def _save_current_macro(self) -> None:
         name = self.name_var.get().strip() or "Atajo sin nombre"
@@ -630,7 +891,14 @@ class TextBindApp:
         text = self.text_box.get("1.0", "end-1c")
 
         if not hotkey:
-            messagebox.showwarning("Falta la tecla", "Asigna una tecla o combinación para este atajo.", parent=self.root)
+            messagebox.showwarning("Falta el disparador", "Asigna una tecla o botón del mouse.", parent=self.root)
+            return
+        if hotkey == "mouse:left":
+            messagebox.showwarning(
+                "Botón protegido",
+                "El clic izquierdo sin modificadores interferiría con Windows. Usa 'ctrl+mouse:left' o un botón lateral.",
+                parent=self.root,
+            )
             return
         if not text:
             messagebox.showwarning("Falta el texto", "Escribe el texto que se enviará automáticamente.", parent=self.root)
@@ -640,8 +908,8 @@ class TextBindApp:
             if other.id != self._selected_id and other.enabled and normalize_hotkey(other.hotkey) == hotkey:
                 if self.enabled_var.get():
                     messagebox.showwarning(
-                        "Tecla duplicada",
-                        f"La tecla '{hotkey}' ya está asignada a '{other.name}'.",
+                        "Atajo duplicado",
+                        f"El disparador '{hotkey}' ya está asignado a '{other.name}'.",
                         parent=self.root,
                     )
                     return
@@ -672,11 +940,12 @@ class TextBindApp:
         warnings = self.engine.reload(self.config)
         self._refresh_macro_list()
         self._select_macro_by_id(saved_id)
+        self._sync_diagram()
 
         if warnings:
             self._set_status(" | ".join(warnings), is_error=True)
         else:
-            self._set_status(f"Atajo '{name}' ({hotkey}) guardado y activo.")
+            self._set_status(f"Atajo '{name}' ({format_trigger_label(hotkey)}) guardado y activo.")
 
     def _toggle_selected_macro(self) -> None:
         macro = self._find_macro(self._selected_id)
@@ -704,8 +973,9 @@ class TextBindApp:
         save_config(self.config)
         self.engine.reload(self.config)
         self._refresh_macro_list()
-        if self.config.macros:
-            self._select_macro_by_id(self.config.macros[0].id)
+        children = self.tree.get_children() if hasattr(self, "tree") else ()
+        if children:
+            self._select_macro_by_id(children[0])
         else:
             self._clear_editor()
         self._set_status(f"Atajo '{macro.name}' eliminado.")

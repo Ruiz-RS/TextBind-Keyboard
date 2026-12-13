@@ -9,7 +9,12 @@ from unittest.mock import patch
 
 from textbind.autostart import build_startup_command
 from textbind.config import AppConfig, MacroItem, load_config, save_config
-from textbind.devices import InputDeviceInfo, _friendly_name, format_device_summary
+from textbind.devices import (
+    InputDeviceInfo,
+    _friendly_name,
+    deduplicate_physical_devices,
+    format_device_summary,
+)
 from textbind.hotkey_engine import HotkeyEngine, normalize_hotkey
 from textbind.mouse_hook import (
     WM_MBUTTONDOWN,
@@ -91,6 +96,20 @@ class TestMouseHookAndDevices(unittest.TestCase):
         )
         self.assertIn("Z11", summary)
         self.assertIn("S800 Pro", summary)
+
+    def test_composite_hid_deduplication_for_eyooso_and_sinowealth(self) -> None:
+        raw = [
+            InputDeviceInfo("mouse", "Gaming Keyboard", "BY Tech", "258A", "0049", 5),
+            InputDeviceInfo("keyboard", "Teclado Mecánico Gaming (BY Tech / SinoWealth)", "BY Tech", "258A", "0049", 264, brand="BY Tech / SinoWealth", connection="USB"),
+            InputDeviceInfo("keyboard", "2.4G Wireless Receiver", "Compx", "3554", "F54F", 104),
+            InputDeviceInfo("mouse", "E-YOOSO / Compx 2.4G Wireless Mouse", "Compx", "3554", "F54F", 5, brand="E-YOOSO / Compx", connection="2.4G Wireless"),
+        ]
+        resolved = deduplicate_physical_devices(raw)
+        self.assertEqual(len(resolved), 2)
+        self.assertEqual(resolved[0].device_type, "keyboard")
+        self.assertEqual(resolved[0].vid_pid, "258A:0049")
+        self.assertEqual(resolved[1].device_type, "mouse")
+        self.assertEqual(resolved[1].vid_pid, "3554:F54F")
 
 
 class TestHotkeyEngine(unittest.TestCase):

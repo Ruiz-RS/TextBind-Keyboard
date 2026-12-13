@@ -17,9 +17,38 @@ RIDI_DEVICEINFO = 0x2000000B
 
 VID_PID_RE = re.compile(r"VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4})")
 
-# Perfiles conocidos para enriquecer nombres cuando el firmware reporta cadenas genéricas
-KNOWN_PROFILES: dict[tuple[str, str], str] = {
-    ("3151", "5030"): "Teclado Mecánico 60%/68% (Chipset 3151)",
+# Perfiles conocidos: (VID, PID) -> (tipo_primario, nombre_amigable, marca, conexión)
+KNOWN_DEVICE_PROFILES: dict[tuple[str, str], tuple[str, str, str, str]] = {
+    # Ratones E-YOOSO / Compx (eyspc.cn) y receptores 2.4G
+    ("3554", "F54F"): ("mouse", "E-YOOSO / Compx 2.4G Wireless Mouse", "E-YOOSO / Compx", "2.4G Wireless"),
+    ("3554", "F50D"): ("mouse", "E-YOOSO / Compx 2.4G Gaming Mouse", "E-YOOSO / Compx", "2.4G Wireless"),
+    ("3554", "F58F"): ("mouse", "E-YOOSO / Compx 2.4G Gaming Mouse", "E-YOOSO / Compx", "2.4G Wireless"),
+    ("3554", "F52F"): ("mouse", "E-YOOSO / Compx Gaming Mouse", "E-YOOSO / Compx", "USB"),
+    ("3554", "FA09"): ("mouse", "E-YOOSO / Compx 2.4G Wireless Mouse", "E-YOOSO / Compx", "2.4G Wireless"),
+    ("25A7", "FA61"): ("mouse", "E-YOOSO 2.4G Wireless Mouse", "E-YOOSO", "2.4G Wireless"),
+    ("25A7", "FA70"): ("mouse", "E-YOOSO 2.4G Wireless Mouse", "E-YOOSO", "2.4G Wireless"),
+    ("093A", "2533"): ("mouse", "E-YOOSO Gaming Mouse (PixArt)", "E-YOOSO", "USB"),
+    ("093A", "2521"): ("mouse", "E-YOOSO Optical Mouse (PixArt)", "E-YOOSO", "USB"),
+    ("258A", "1007"): ("mouse", "Mouse Gaming (SinoWealth)", "SinoWealth", "USB"),
+    # Teclados SinoWealth / BY Tech / E-YOOSO / Terport
+    ("258A", "0049"): ("keyboard", "Teclado Mecánico Gaming (BY Tech / SinoWealth)", "BY Tech / SinoWealth", "USB"),
+    ("258A", "002A"): ("keyboard", "Teclado Mecánico Gaming (SinoWealth)", "SinoWealth", "USB"),
+    ("258A", "003C"): ("keyboard", "Teclado Mecánico Gaming (SinoWealth)", "SinoWealth", "USB"),
+    ("258A", "0090"): ("keyboard", "Teclado Mecánico Gaming (SinoWealth)", "SinoWealth", "USB"),
+    ("258A", "010C"): ("keyboard", "Teclado Mecánico Gaming (SinoWealth)", "SinoWealth", "USB"),
+    ("3151", "5030"): ("keyboard", "Teclado Mecánico 60%/68% (Chipset 3151)", "Terport / E-YOOSO", "USB"),
+}
+
+KNOWN_VENDORS: dict[str, str] = {
+    "3554": "Compx / E-YOOSO",
+    "258A": "SinoWealth / BY Tech",
+    "3151": "Chipset 3151",
+    "093A": "PixArt / E-YOOSO",
+    "25A7": "E-YOOSO 2.4G",
+    "046D": "Logitech",
+    "1532": "Razer",
+    "1B1C": "Corsair",
+    "0951": "HyperX",
 }
 
 TERPORT_KEYWORDS = ("terport", "z11", "s800")
@@ -36,6 +65,8 @@ class InputDeviceInfo:
     has_hwheel: bool = False
     is_terport: bool = False
     raw_path: str = ""
+    brand: str = ""
+    connection: str = "USB"
 
     @property
     def vid_pid(self) -> str:
@@ -129,17 +160,81 @@ def _friendly_name(raw_prod: str, raw_mfg: str, vid: str, pid: str, dev_type: st
         return f"Terport Z11 Teclado Mecánico ({raw_prod})", True
     if "s800" in lower and "terport" not in lower and dev_type == "mouse":
         return f"TERPORT S800 Pro ({raw_prod})", True
+    if is_terport and raw_prod:
+        return raw_prod, True
+
+    profile = KNOWN_DEVICE_PROFILES.get((vid.upper(), pid.upper()))
+    if profile and profile[0] == dev_type:
+        return profile[1], is_terport
+
     if raw_prod:
         return raw_prod, is_terport
 
-    known = KNOWN_PROFILES.get((vid.upper(), pid.upper()))
-    if known:
-        return known, False
+    if profile:
+        return profile[1], False
 
     fallback = "Teclado HID" if dev_type == "keyboard" else "Mouse HID"
     if vid and pid:
         return f"{fallback} ({vid}:{pid})", False
     return fallback, False
+
+
+def _infer_brand_and_connection(raw_prod: str, raw_mfg: str, vid: str, pid: str) -> tuple[str, str]:
+    profile = KNOWN_DEVICE_PROFILES.get((vid.upper(), pid.upper()))
+    if profile:
+        return profile[2], profile[3]
+
+    brand = raw_mfg.strip() or KNOWN_VENDORS.get(vid.upper(), "")
+    lower = f"{raw_mfg} {raw_prod}".lower()
+    if "2.4g" in lower or "wireless" in lower or "receiver" in lower:
+        conn = "2.4G Wireless"
+    elif "bluetooth" in lower or "bt" in lower:
+        conn = "Bluetooth"
+    else:
+        conn = "USB"
+    return brand or "HID Estándar", conn
+
+
+def _resolve_primary_type(candidates: list[InputDeviceInfo]) -> str:
+    """Resuelve el tipo físico real cuando un mismo VID:PID expone teclado y mouse virtuales."""
+    if len(candidates) == 1:
+        return candidates[0].device_type
+
+    sample = candidates[0]
+    profile = KNOWN_DEVICE_PROFILES.get((sample.vid.upper(), sample.pid.upper()))
+    if profile:
+        return profile[0]
+
+    for c in candidates:
+        lower = f"{c.manufacturer} {c.name}".lower()
+        if "keyboard" in lower or "teclado" in lower:
+            return "keyboard"
+        if "mouse" in lower or ("2.4g wireless receiver" in lower and c.vid.upper() == "3554"):
+            return "mouse"
+
+    # Preferir el de mayor capacidad o mouse si tiene varios botones
+    best = max(candidates, key=lambda d: d.count)
+    return best.device_type
+
+
+def deduplicate_physical_devices(raw_devices: list[InputDeviceInfo]) -> list[InputDeviceInfo]:
+    """Agrupa interfaces HID compuestas por VID:PID físico para evitar falsos duplicados."""
+    grouped: dict[tuple[str, str], list[InputDeviceInfo]] = {}
+    for dev in raw_devices:
+        key = (dev.vid.upper(), dev.pid.upper()) if (dev.vid and dev.pid) else ("RAW", dev.raw_path or dev.name)
+        grouped.setdefault(key, []).append(dev)
+
+    resolved: list[InputDeviceInfo] = []
+    for entries in grouped.values():
+        primary_type = _resolve_primary_type(entries)
+        matching = [e for e in entries if e.device_type == primary_type]
+        if not matching:
+            matching = entries
+        best = max(matching, key=lambda d: d.count)
+        resolved.append(best)
+
+    resolved.sort(key=lambda d: (0 if d.device_type == "keyboard" else 1, not d.is_terport, d.name.lower()))
+    return resolved
 
 
 def list_input_devices() -> list[InputDeviceInfo]:
@@ -173,7 +268,7 @@ def list_input_devices() -> list[InputDeviceInfo]:
         user32.GetRawInputDeviceInfoW(entry.hDevice, RIDI_DEVICENAME, name_buf, ctypes.byref(name_len))
         path = name_buf.value
 
-        if path.startswith(r"\\?\Microsoft") or "RDP_" in path:
+        if path.startswith(r"\\?\Microsoft") or "RDP_" in path or "SYNTHETIC" in path.upper():
             continue
 
         info = _RID_DEVICE_INFO()
@@ -194,6 +289,7 @@ def list_input_devices() -> list[InputDeviceInfo]:
 
         prod, mfg = _read_hid_strings(path)
         friendly, is_terport = _friendly_name(prod, mfg, vid, pid, dev_type)
+        brand, connection = _infer_brand_and_connection(prod, mfg, vid, pid)
 
         dedup_key = (dev_type, vid or friendly, pid or path)
         existing = dedup.get(dedup_key)
@@ -208,11 +304,11 @@ def list_input_devices() -> list[InputDeviceInfo]:
                 has_hwheel=has_hwheel,
                 is_terport=is_terport,
                 raw_path=path,
+                brand=brand,
+                connection=connection,
             )
 
-    devices = list(dedup.values())
-    devices.sort(key=lambda d: (0 if d.device_type == "keyboard" else 1, not d.is_terport, d.name.lower()))
-    return devices
+    return deduplicate_physical_devices(list(dedup.values()))
 
 
 def format_device_summary(devices: list[InputDeviceInfo]) -> str:
