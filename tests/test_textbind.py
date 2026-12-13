@@ -16,6 +16,7 @@ from textbind.devices import (
     format_device_summary,
 )
 from textbind.hotkey_engine import HotkeyEngine, normalize_hotkey
+from textbind.win32_input import VK_ADD, VK_F1, canonicalize_key_name, vk_to_key_name
 from textbind.mouse_hook import (
     WM_MBUTTONDOWN,
     WM_MOUSEWHEEL,
@@ -115,7 +116,12 @@ class TestMouseHookAndDevices(unittest.TestCase):
 class TestHotkeyEngine(unittest.TestCase):
     def test_normalize_hotkey(self) -> None:
         self.assertEqual(normalize_hotkey(" Ctrl + Alt + 1 "), "ctrl+alt+1")
+        self.assertEqual(normalize_hotkey("alt+ctrl+1"), "ctrl+alt+1")
         self.assertEqual(normalize_hotkey("F8"), "f8")
+        self.assertEqual(normalize_hotkey("mas"), "plus")
+        self.assertEqual(canonicalize_key_name("ctrl derecha"), "right ctrl")
+        self.assertEqual(vk_to_key_name(VK_F1 + 7), "f8")
+        self.assertEqual(vk_to_key_name(VK_ADD), "plus")
 
     def test_reload_registers_keyboard_and_mouse_macros(self) -> None:
         cfg = AppConfig(
@@ -128,14 +134,31 @@ class TestHotkeyEngine(unittest.TestCase):
             ],
         )
         engine = HotkeyEngine(cfg)
-        with patch("textbind.hotkey_engine.keyboard.add_hotkey", return_value="h1") as mock_add, patch(
-            "textbind.hotkey_engine.keyboard.remove_hotkey"
-        ), patch.object(engine._mouse_hook, "start"):
+        with patch.object(engine._kb_hook, "start"), patch.object(engine._mouse_hook, "start"):
             warnings = engine.reload(cfg)
-            self.assertEqual(mock_add.call_count, 1)
+            self.assertIn("f8", engine._kb_macros)
+            self.assertNotIn("f9", engine._kb_macros)
             self.assertIn("mouse:x1", engine._mouse_macros)
             self.assertEqual(len(warnings), 1)
             self.assertIn("duplicado", warnings[0].lower())
+
+    def test_dispatch_on_kb_and_mouse_events(self) -> None:
+        cfg = AppConfig(
+            paused=False,
+            macros=[
+                MacroItem(id="1", name="Uno", hotkey="f8", text="Hola", enabled=True),
+                MacroItem(id="2", name="Dos", hotkey="mouse:x1", text="Mundo", enabled=True),
+            ],
+        )
+        engine = HotkeyEngine(cfg)
+        with patch.object(engine._kb_hook, "start"), patch.object(engine._mouse_hook, "start"):
+            engine.reload(cfg)
+        with patch.object(engine, "_dispatch_macro") as mock_dispatch:
+            engine._handle_kb_event("F8")
+            engine._handle_mouse_event("mouse:x1")
+            self.assertEqual(mock_dispatch.call_count, 2)
+            self.assertEqual(mock_dispatch.call_args_list[0].args[0].id, "1")
+            self.assertEqual(mock_dispatch.call_args_list[1].args[0].id, "2")
 
 
 class TestAutostartAndTray(unittest.TestCase):
