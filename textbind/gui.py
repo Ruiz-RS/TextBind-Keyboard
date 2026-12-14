@@ -49,12 +49,19 @@ class TextBindApp:
         self._active_device: InputDeviceInfo | None = None
         self._interactive_canvas: InteractiveKeyboardCanvas | None = None
         self._update_check_in_progress = False
+        self._pending_manual_update_ui = False
         self._prompted_update_tag: str | None = None
 
         self.root = tk.Tk()
         self.root.title(f"{APP_NAME} v{__version__}")
-        self.root.geometry("1160x730")
-        self.root.minsize(960, 620)
+        sw = self.root.winfo_screenwidth()
+        sh = self.root.winfo_screenheight()
+        win_w = max(980, min(1320, int(sw * 0.80)))
+        win_h = max(680, min(860, int(sh * 0.84)))
+        pos_x = max(0, (sw - win_w) // 2)
+        pos_y = max(0, (sh - win_h) // 2)
+        self.root.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
+        self.root.minsize(920, 650)
         self.root.configure(bg=BG_MAIN)
 
         self._window_icon = ImageTk.PhotoImage(create_brand_icon_image(paused=config.paused, size=64))
@@ -356,34 +363,69 @@ class TextBindApp:
         self.header_title.configure(text=f"{APP_NAME} — {device.name}")
         self._clear_stage()
 
-        self.stage.columnconfigure(0, weight=3, minsize=270)
-        self.stage.columnconfigure(1, weight=5, minsize=430)
-        self.stage.columnconfigure(2, weight=4, minsize=320)
-        self.stage.rowconfigure(0, weight=1)
+        # Layout responsivo en 2 filas:
+        # Fila 0: Diagrama interactivo del teclado a lo ancho (auto-resize)
+        # Fila 1: 2 columnas espaciosas (Izquierda: Asignaciones | Derecha: Editor)
+        self.stage.columnconfigure(0, weight=5, uniform="bottomcols")
+        self.stage.columnconfigure(1, weight=6, uniform="bottomcols")
+        self.stage.rowconfigure(0, weight=5, minsize=240)
+        self.stage.rowconfigure(1, weight=6, minsize=290)
 
-        # 1. Panel Izquierdo: Asignaciones
+        # 1. Panel Superior: Diagrama Interactivo del Teclado (ancho completo)
+        center_box = tk.Frame(
+            self.stage,
+            bg=BG_MAIN,
+            highlightbackground=BORDER,
+            highlightthickness=1,
+        )
+        center_box.grid(row=0, column=0, columnspan=2, sticky="nsew", pady=(0, 10))
+
+        diagram_hdr = tk.Frame(center_box, bg=BG_SURFACE, padx=14, pady=6)
+        diagram_hdr.pack(fill="x")
+        tk.Label(
+            diagram_hdr,
+            text=f"{device.brand}  •  {device.vid_pid}  •  {device.connection}",
+            bg=BG_SURFACE,
+            fg=ACCENT_CYAN,
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="left")
+        tk.Label(
+            diagram_hdr,
+            text="Haz clic en una tecla del teclado para asignar o editar su texto",
+            bg=BG_SURFACE,
+            fg=FG_MUTED,
+            font=("Segoe UI", 8),
+        ).pack(side="right")
+
+        self._interactive_canvas = InteractiveKeyboardCanvas(
+            center_box,
+            on_select_trigger=self._on_diagram_trigger_selected,
+        )
+        self._interactive_canvas.pack(fill="both", expand=True)
+
+        # 2. Panel Inferior Izquierdo: Asignaciones
         left_card = tk.Frame(
             self.stage,
             bg=BG_CARD,
             padx=12,
-            pady=12,
+            pady=10,
             highlightbackground=BORDER,
             highlightthickness=1,
         )
-        left_card.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        left_card.grid(row=1, column=0, sticky="nsew", padx=(0, 6))
 
-        tk.Label(left_card, text="ASIGNACIONES", bg=BG_CARD, fg=FG_TEXT, font=("Segoe UI", 12, "bold")).pack(
-            anchor="w", pady=(0, 4)
+        top_left = tk.Frame(left_card, bg=BG_CARD)
+        top_left.pack(fill="x", pady=(0, 6))
+        tk.Label(top_left, text="ASIGNACIONES", bg=BG_CARD, fg=FG_TEXT, font=("Segoe UI", 11, "bold")).pack(
+            side="left"
         )
         tk.Label(
-            left_card,
-            text="Haz clic en una tecla del diagrama o usa 'Capturar...' (incluye AltGr).",
+            top_left,
+            text="Incluye AltGr, Ñ y < >",
             bg=BG_CARD,
             fg=FG_MUTED,
             font=("Segoe UI", 8),
-            wraplength=240,
-            justify="left",
-        ).pack(anchor="w", pady=(0, 8))
+        ).pack(side="right")
 
         search_entry = tk.Entry(
             left_card,
@@ -396,7 +438,7 @@ class TextBindApp:
             highlightthickness=1,
             font=("Segoe UI", 9),
         )
-        search_entry.pack(fill="x", ipady=4, pady=(0, 8))
+        search_entry.pack(fill="x", ipady=4, pady=(0, 6))
         search_entry.bind("<KeyRelease>", lambda _e: self._refresh_macro_list())
 
         tree_frame = tk.Frame(left_card, bg=BG_INPUT)
@@ -407,9 +449,9 @@ class TextBindApp:
         self.tree.heading("estado", text="Estado")
         self.tree.heading("tecla", text="Tecla")
         self.tree.heading("nombre", text="Nombre")
-        self.tree.column("estado", width=58, anchor="center", stretch=False)
-        self.tree.column("tecla", width=105, anchor="w", stretch=False)
-        self.tree.column("nombre", width=110, anchor="w")
+        self.tree.column("estado", width=65, anchor="center", stretch=False)
+        self.tree.column("tecla", width=115, anchor="w", stretch=False)
+        self.tree.column("nombre", width=160, anchor="w")
 
         scroll = ttk.Scrollbar(tree_frame, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scroll.set)
@@ -417,7 +459,7 @@ class TextBindApp:
         scroll.pack(side="right", fill="y")
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
 
-        list_btns = tk.Frame(left_card, bg=BG_CARD, pady=8)
+        list_btns = tk.Frame(left_card, bg=BG_CARD, pady=6)
         list_btns.pack(fill="x")
         self._make_button(
             list_btns,
@@ -425,11 +467,11 @@ class TextBindApp:
             self._new_macro,
             bg=ACCENT_CYAN,
             hover_bg=ACCENT_CYAN_HOVER,
-            padx=10,
+            padx=12,
             pady=5,
-        ).pack(side="left", padx=(0, 4))
-        self._make_button(list_btns, "Activar/Pausar", self._toggle_selected_macro, padx=8, pady=5).pack(
-            side="left", padx=(0, 4)
+        ).pack(side="left", padx=(0, 6))
+        self._make_button(list_btns, "Activar/Pausar", self._toggle_selected_macro, padx=10, pady=5).pack(
+            side="left", padx=(0, 6)
         )
         self._make_button(
             list_btns,
@@ -437,58 +479,33 @@ class TextBindApp:
             self._delete_selected_macro,
             bg="#7F1D1D",
             hover_bg="#991B1B",
-            padx=8,
+            padx=10,
             pady=5,
         ).pack(side="right")
 
-        # 2. Panel Central: Diagrama Interactivo del Teclado
-        center_box = tk.Frame(
-            self.stage,
-            bg=BG_MAIN,
-            highlightbackground=BORDER,
-            highlightthickness=1,
-        )
-        center_box.grid(row=0, column=1, sticky="nsew", padx=8)
-
-        diagram_hdr = tk.Frame(center_box, bg=BG_SURFACE, padx=14, pady=8)
-        diagram_hdr.pack(fill="x")
-        tk.Label(
-            diagram_hdr,
-            text=f"{device.brand}  •  {device.vid_pid}  •  {device.connection}",
-            bg=BG_SURFACE,
-            fg=ACCENT_CYAN,
-            font=("Segoe UI", 9, "bold"),
-        ).pack(side="left")
-        tk.Label(
-            diagram_hdr,
-            text="Haz clic en una tecla para asignar",
-            bg=BG_SURFACE,
-            fg=FG_MUTED,
-            font=("Segoe UI", 8),
-        ).pack(side="right")
-
-        self._interactive_canvas = InteractiveKeyboardCanvas(
-            center_box,
-            on_select_trigger=self._on_diagram_trigger_selected,
-        )
-        self._interactive_canvas.pack(fill="both", expand=True)
-
-        # 3. Panel Derecho: Editor de Macro
+        # 3. Panel Inferior Derecho: Editor de Macro
         right_card = tk.Frame(
             self.stage,
             bg=BG_CARD,
             padx=14,
-            pady=12,
+            pady=10,
             highlightbackground=BORDER,
             highlightthickness=1,
         )
-        right_card.grid(row=0, column=2, sticky="nsew", padx=(8, 0))
+        right_card.grid(row=1, column=1, sticky="nsew", padx=(6, 0))
 
-        ttk.Label(right_card, text="CONFIGURAR ATAJO", style="Section.TLabel").pack(anchor="w", pady=(0, 10))
+        ttk.Label(right_card, text="CONFIGURAR ATAJO", style="Section.TLabel").pack(anchor="w", pady=(0, 8))
 
-        ttk.Label(right_card, text="Nombre o descripción:").pack(anchor="w")
+        meta_row = tk.Frame(right_card, bg=BG_CARD)
+        meta_row.pack(fill="x", pady=(0, 8))
+        meta_row.columnconfigure(0, weight=1)
+        meta_row.columnconfigure(1, weight=1)
+
+        name_col = tk.Frame(meta_row, bg=BG_CARD)
+        name_col.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        ttk.Label(name_col, text="Nombre o descripción:").pack(anchor="w")
         self.name_entry = tk.Entry(
-            right_card,
+            name_col,
             textvariable=self.name_var,
             bg=BG_INPUT,
             fg=FG_TEXT,
@@ -498,11 +515,13 @@ class TextBindApp:
             highlightthickness=1,
             font=("Segoe UI", 10),
         )
-        self.name_entry.pack(fill="x", ipady=5, pady=(3, 10))
+        self.name_entry.pack(fill="x", ipady=5, pady=(3, 0))
 
-        ttk.Label(right_card, text="Tecla o combinación asignada:").pack(anchor="w")
-        hk_row = tk.Frame(right_card, bg=BG_CARD)
-        hk_row.pack(fill="x", pady=(3, 10))
+        hk_col = tk.Frame(meta_row, bg=BG_CARD)
+        hk_col.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+        ttk.Label(hk_col, text="Tecla asignada:").pack(anchor="w")
+        hk_row = tk.Frame(hk_col, bg=BG_CARD)
+        hk_row.pack(fill="x", pady=(3, 0))
 
         self.hotkey_entry = tk.Entry(
             hk_row,
@@ -531,7 +550,7 @@ class TextBindApp:
         ttk.Label(right_card, text="Texto automático a enviar:").pack(anchor="w")
         self.text_box = tk.Text(
             right_card,
-            height=7,
+            height=4,
             bg=BG_INPUT,
             fg=FG_TEXT,
             insertbackground=FG_TEXT,
@@ -543,22 +562,28 @@ class TextBindApp:
             padx=8,
             pady=6,
         )
-        self.text_box.pack(fill="both", expand=True, pady=(3, 10))
+        self.text_box.pack(fill="both", expand=True, pady=(3, 8))
 
-        mode_frame = tk.Frame(right_card, bg=BG_CARD)
-        mode_frame.pack(fill="x", pady=(0, 8))
+        bottom_controls = tk.Frame(right_card, bg=BG_CARD)
+        bottom_controls.pack(fill="x")
+
+        opts_col = tk.Frame(bottom_controls, bg=BG_CARD)
+        opts_col.pack(side="left", fill="x", expand=True)
+
+        mode_frame = tk.Frame(opts_col, bg=BG_CARD)
+        mode_frame.pack(fill="x", pady=(0, 4))
         ttk.Radiobutton(mode_frame, text="Pegar (Ctrl+V)", variable=self.mode_var, value="paste").pack(
-            side="left", padx=(0, 10)
+            side="left", padx=(0, 12)
         )
-        ttk.Radiobutton(mode_frame, text="Escribir tecla por tecla", variable=self.mode_var, value="type").pack(
+        ttk.Radiobutton(mode_frame, text="Escribir letra por letra", variable=self.mode_var, value="type").pack(
             side="left"
         )
 
-        opts_frame = tk.Frame(right_card, bg=BG_CARD)
-        opts_frame.pack(fill="x", pady=(0, 12))
+        opts_frame = tk.Frame(opts_col, bg=BG_CARD)
+        opts_frame.pack(fill="x")
         ttk.Checkbutton(
             opts_frame,
-            text="Presionar Enter al final",
+            text="Enter al final",
             variable=self.enter_var,
             style="Card.TCheckbutton",
         ).pack(side="left", padx=(0, 12))
@@ -569,17 +594,15 @@ class TextBindApp:
             style="Card.TCheckbutton",
         ).pack(side="left")
 
-        save_row = tk.Frame(right_card, bg=BG_CARD)
-        save_row.pack(fill="x")
         self._make_button(
-            save_row,
+            bottom_controls,
             "Guardar atajo",
             self._save_current_macro,
             bg=ACCENT_CYAN,
             hover_bg=ACCENT_CYAN_HOVER,
             padx=18,
             pady=8,
-        ).pack(side="right")
+        ).pack(side="right", anchor="s")
 
         self._refresh_macro_list()
         children = self.tree.get_children()
@@ -864,12 +887,14 @@ class TextBindApp:
         self.root.after(0, lambda: self._set_status(error, is_error=True))
 
     def _check_for_updates(self, silent: bool = False) -> None:
+        if not silent:
+            self._pending_manual_update_ui = True
+            self.update_btn.configure(text="Buscando...", state="disabled")
+            self._set_status("Buscando actualizaciones en GitHub...")
+
         if self._update_check_in_progress:
             return
         self._update_check_in_progress = True
-        if not silent:
-            self.update_btn.configure(text="Buscando...", state="disabled")
-            self._set_status("Buscando actualizaciones en GitHub...")
 
         def worker() -> None:
             try:
@@ -883,9 +908,11 @@ class TextBindApp:
 
     def _on_update_error(self, error: str, silent: bool) -> None:
         self._update_check_in_progress = False
+        show_ui = (not silent) or self._pending_manual_update_ui
+        self._pending_manual_update_ui = False
         if hasattr(self, "update_btn") and self.update_btn.winfo_exists():
             self.update_btn.configure(text="Buscar actualización", state="normal")
-        if not silent:
+        if show_ui:
             self._set_status(f"No se pudo verificar actualizaciones: {error}", is_error=True)
             messagebox.showerror(
                 "Error al buscar actualización",
@@ -895,12 +922,14 @@ class TextBindApp:
 
     def _on_update_checked(self, release: ReleaseInfo | None, silent: bool) -> None:
         self._update_check_in_progress = False
+        show_ui = (not silent) or self._pending_manual_update_ui
+        self._pending_manual_update_ui = False
         if hasattr(self, "update_btn") and self.update_btn.winfo_exists():
             self.update_btn.configure(text="Buscar actualización", state="normal")
 
         if release is None:
-            if not silent:
-                self._set_status(f"Ya tienes la última versión instalada (v{__version__}).")
+            self._set_status(f"✓ Estás en la última versión (v{__version__}).")
+            if show_ui:
                 messagebox.showinfo(
                     "Actualizaciones",
                     f"{APP_NAME} ya está actualizado a la última versión (v{__version__}).",
@@ -916,7 +945,7 @@ class TextBindApp:
                 command=lambda r=release: self._prompt_and_install_update(r),
             )
         self._set_status(f"Nueva versión disponible en GitHub: {release.tag}.")
-        if not silent or (self.root.state() != "withdrawn" and self._prompted_update_tag != release.tag):
+        if show_ui or (self.root.state() != "withdrawn" and self._prompted_update_tag != release.tag):
             self._prompted_update_tag = release.tag
             self._prompt_and_install_update(release)
 

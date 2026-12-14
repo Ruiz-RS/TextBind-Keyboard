@@ -13,7 +13,7 @@ from tkinter import filedialog, messagebox, ttk
 
 APP_NAME = "TextBind Keyboard"
 APP_ID = "TextBindKeyboard"
-APP_VERSION = "2.4.3"
+APP_VERSION = "2.4.4"
 EXE_NAME = "TextBindKeyboard.exe"
 
 BG_MAIN = "#030014"

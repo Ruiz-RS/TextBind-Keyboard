@@ -294,11 +294,14 @@ class InteractiveKeyboardCanvas(tk.Canvas):
 
     def redraw(self) -> None:
         self.delete("all")
-        w = max(self.winfo_width(), 540)
-        h = max(self.winfo_height(), 280)
+        w = max(self.winfo_width(), 640)
+        h = max(self.winfo_height(), 230)
 
-        kb_w = min(w - 28, 700)
-        kb_h = min(h - 40, 265)
+        kb_w = min(w - 32, 860)
+        kb_h = min(h - 24, int(kb_w * 0.36))
+        if kb_h > h - 20:
+            kb_h = max(h - 20, 180)
+            kb_w = min(w - 32, int(kb_h / 0.36))
         x0 = (w - kb_w) // 2
         y0 = (h - kb_h) // 2
         x1 = x0 + kb_w
